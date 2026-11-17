@@ -107,7 +107,7 @@
 // Refer to rg_input.h to see all available RG_KEY_* and RG_GAMEPAD_*_MAP types
 // D-Pad source selector: 1 = Adafruit 2765 analog thumbstick (ADC), 0 = d-pad buttons (GPIO)
 #ifndef RG_GAMEPAD_DPAD_SOURCE_STICK
-#define RG_GAMEPAD_DPAD_SOURCE_STICK   1
+#define RG_GAMEPAD_DPAD_SOURCE_STICK   0
 #endif
 
 #if defined(RG_GAMEPAD_DPAD_SOURCE_STICK) && RG_GAMEPAD_DPAD_SOURCE_STICK
