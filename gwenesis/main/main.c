@@ -331,6 +331,7 @@ void app_main(void)
 
     uint32_t keymap[8] = {RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT, RG_KEY_A, RG_KEY_B, RG_KEY_SELECT, RG_KEY_START};
     uint32_t joystick_old = -1;
+    uint32_t joystick2_old = -1;
 
     int skipFrames = 0;
 
@@ -339,6 +340,7 @@ void app_main(void)
     {
         const int64_t startTime = rg_system_timer();
         uint32_t joystick = rg_input_read_gamepad();
+        uint32_t joystick2 = rg_input_read_gamepad2();
         bool drawFrame = skipFrames == 0;
         bool slowFrame = false;
 
@@ -361,6 +363,17 @@ void app_main(void)
                     gwenesis_io_pad_release_button(0, i);
             }
             joystick_old = joystick;
+        }
+        if (joystick2 != joystick2_old)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                if ((joystick2 & keymap[i]) == keymap[i])
+                    gwenesis_io_pad_press_button(1, i);
+                else
+                    gwenesis_io_pad_release_button(1, i);
+            }
+            joystick2_old = joystick2;
         }
 
         int lines_per_frame = REG1_PAL ? LINES_PER_FRAME_PAL : LINES_PER_FRAME_NTSC;

@@ -2,7 +2,7 @@
 - Build Guide & BOM: https://github.com/hagbardZ/Martendo32
 - Status: Complete
 
-Command to build (ESP-IDF v5.3.5): `python rg_tool.py --target martendo32 build-img --no-networking`
+Command to build (ESP-IDF v5.5.4 or newer): `python rg_tool.py --target martendo32 build-img --no-networking`
 
 python rg_tool.py --target martendo32 build-img launcher snes9x retro-core gwenesis sm64-go --no-networking
 python rg_tool.py --target martendo32 release launcher snes9x retro-core gwenesis sm64-go --no-networking
@@ -22,6 +22,7 @@ Flash size: 15.688 MB
 - 2.5mm audio jack
 - Volume wheel
 - USB-C for charging and firmware updates
+- USB OTG host support: up to two USB HID joysticks/gamepads via a USB hub (player 1/player 2)
 
 
 ## Input

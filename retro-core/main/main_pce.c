@@ -184,6 +184,7 @@ void pce_main(void)
     {
         const int64_t startTime = rg_system_timer();
         uint32_t joystick = rg_input_read_gamepad();
+        uint32_t joystick2 = rg_input_read_gamepad2();
         // bool drawFrame = skipFrames == 0;
         drawFrame = skipFrames == 0;
 
@@ -208,6 +209,17 @@ void pce_main(void)
         if (joystick & RG_KEY_START)  buttons |= JOY_RUN;
         if (joystick & RG_KEY_SELECT) buttons |= JOY_SELECT;
         InputPCE(0, buttons);
+
+        uint32_t buttons2 = 0;
+        if (joystick2 & RG_KEY_LEFT)   buttons2 |= JOY_LEFT;
+        if (joystick2 & RG_KEY_RIGHT)  buttons2 |= JOY_RIGHT;
+        if (joystick2 & RG_KEY_UP)     buttons2 |= JOY_UP;
+        if (joystick2 & RG_KEY_DOWN)   buttons2 |= JOY_DOWN;
+        if (joystick2 & RG_KEY_A)      buttons2 |= JOY_A;
+        if (joystick2 & RG_KEY_B)      buttons2 |= JOY_B;
+        if (joystick2 & RG_KEY_START)  buttons2 |= JOY_RUN;
+        if (joystick2 & RG_KEY_SELECT) buttons2 |= JOY_SELECT;
+        InputPCE(1, buttons2);
 
         RunPCE(drawFrame);
 

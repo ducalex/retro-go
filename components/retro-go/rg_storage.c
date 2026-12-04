@@ -714,7 +714,17 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
 
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "hal/usb_wrap_ll.h"
+#include "hal/usb_dwc_ll.h"
 #include "soc/usb_wrap_struct.h"
+
+esp_err_t __real_hcd_port_init(int port_number, const void *port_config, void **port_hdl);
+esp_err_t __wrap_hcd_port_init(int port_number, const void *port_config, void **port_hdl)
+{
+    esp_err_t err = __real_hcd_port_init(port_number, port_config, port_hdl);
+    if (err == ESP_OK && port_number == 0)
+        usb_dwc_ll_hcfg_set_fsls_supp_only(USB_DWC_LL_GET_HW(port_number));
+    return err;
+}
 #endif
 
 #if defined(RG_INPUT_USB_GAMEPAD)
@@ -779,10 +789,13 @@ static void rg_usb_msc_event_cb(const msc_host_event_t *event, void *arg)
 
 static void rg_usb_host_task(void *arg)
 {
-    const usb_host_config_t host_config = {.intr_flags = ESP_INTR_FLAG_LEVEL1};
-    if (usb_host_install(&host_config) != ESP_OK)
+    usb_host_config_t host_config = {
+        .intr_flags = ESP_INTR_FLAG_LEVEL1,
+    };
+    esp_err_t err = usb_host_install(&host_config);
+    if (err != ESP_OK)
     {
-        RG_LOGE("rg_usb: usb_host_install failed");
+        RG_LOGE("rg_usb: usb_host_install failed: %d", (int)err);
         vTaskDelete(NULL);
         return;
     }

@@ -67,6 +67,7 @@ static rg_keymap_virt_t keymap_virt[] = RG_GAMEPAD_VIRT_MAP;
 #endif
 static bool input_task_running = false;
 static uint32_t gamepad_state = -1; // _Atomic
+static uint32_t gamepad_state2 = 0;
 static uint32_t gamepad_mapped = 0;
 static rg_battery_t battery_state = {0};
 
@@ -390,11 +391,44 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
     return true;
 }
 
+static bool rg_input_read_gamepad2_raw(uint32_t *out)
+{
+    uint32_t state = 0;
+#if defined(RG_INPUT_USB_GAMEPAD)
+    state = rg_usb_hid_get_state2();
+#endif
+    if (out)
+        *out = state;
+    return true;
+}
+
+static uint32_t rg_input_debounce_state(uint8_t *debounce, uint32_t local_state, uint32_t state)
+{
+    for (int i = 0; i < RG_KEY_COUNT; ++i)
+    {
+        uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
+        debounce[i] = val & 0xFF;
+
+        if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1)) == ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1))
+        {
+            local_state |= (1 << i);
+        }
+        else if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_RELEASE) - 1)) == 0)
+        {
+            local_state &= ~(1 << i);
+        }
+    }
+    return local_state;
+}
+
 static void input_task(void *arg)
 {
     uint8_t debounce[RG_KEY_COUNT];
+    uint8_t debounce2[RG_KEY_COUNT];
     uint32_t local_gamepad_state = 0;
+    uint32_t local_gamepad_state2 = 0;
     uint32_t state;
+    uint32_t state2;
     int64_t next_battery_update = 0;
 
 #ifdef RG_POTENTIOMETER_ENABLED
@@ -403,27 +437,20 @@ static void input_task(void *arg)
 #endif
 
     memset(debounce, 0xFF, sizeof(debounce));
+    memset(debounce2, 0xFF, sizeof(debounce2));
     input_task_running = true;
 
     while (input_task_running)
     {
         if (rg_input_read_gamepad_raw(&state))
         {
-            for (int i = 0; i < RG_KEY_COUNT; ++i)
-            {
-                uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
-                debounce[i] = val & 0xFF;
-
-                if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1)) == ((1 << RG_GAMEPAD_DEBOUNCE_PRESS) - 1))
-                {
-                    local_gamepad_state |= (1 << i);
-                }
-                else if ((val & ((1 << RG_GAMEPAD_DEBOUNCE_RELEASE) - 1)) == 0)
-                {
-                    local_gamepad_state &= ~(1 << i);
-                }
-            }
+            local_gamepad_state = rg_input_debounce_state(debounce, local_gamepad_state, state);
             gamepad_state = local_gamepad_state;
+        }
+        if (rg_input_read_gamepad2_raw(&state2))
+        {
+            local_gamepad_state2 = rg_input_debounce_state(debounce2, local_gamepad_state2, state2);
+            gamepad_state2 = local_gamepad_state2;
         }
 
         if (rg_system_timer() >= next_battery_update)
@@ -466,6 +493,7 @@ static void input_task(void *arg)
 
     input_task_running = false;
     gamepad_state = -1;
+    gamepad_state2 = 0;
 }
 
 void rg_input_init(void)
@@ -592,6 +620,11 @@ uint32_t rg_input_read_gamepad(void)
     SDL_PumpEvents();
 #endif
     return gamepad_state;
+}
+
+uint32_t rg_input_read_gamepad2(void)
+{
+    return gamepad_state2;
 }
 
 bool rg_input_key_is_pressed(rg_key_t mask)

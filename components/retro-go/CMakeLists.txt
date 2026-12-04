@@ -15,6 +15,10 @@ if(IDF_TARGET STREQUAL "esp32p4") # USB Host for mass storage and HID (fetched v
 endif()
 register_component()
 
+if(IDF_TARGET STREQUAL "esp32p4")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=hcd_port_init")
+endif()
+
 # Small size is preferred because of the small cache and most things here aren't performance sensitive!
 # rg_display and rg_audio benefit from higher optimization (which of -O2 or -O3 is better depends...)
 

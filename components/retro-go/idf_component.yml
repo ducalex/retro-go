@@ -1,6 +1,11 @@
 ## IDF Component Manager Manifest File
 ## Declares dependencies fetched by the component manager during the build.
 dependencies:
+  espressif/usb:
+    version: ">=1.6.0"
+    rules:
+      - if: "target == esp32p4"
+      - if: "idf_version >=5.5.3"
   usb_host_msc:
     version: "^1.1.1"
     rules:
