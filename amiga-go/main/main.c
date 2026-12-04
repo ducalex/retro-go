@@ -640,6 +640,7 @@ void app_main(void)
         }
 
         amiga_joystick(gamepad_to_joystick(buttons));
+        amiga_joystick2(gamepad_to_joystick(buttons2));
 
         int mouse_dx = 0;
         int mouse_dy = 0;
