@@ -597,6 +597,7 @@ void app_main(void)
     while (true) {
         const int64_t started_us = rg_system_timer();
         const uint32_t buttons = rg_input_read_gamepad();
+        const uint32_t buttons2 = rg_input_read_gamepad2();
 
         const uint32_t pressed = buttons & ~last_buttons;
         last_buttons = buttons;
