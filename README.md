@@ -34,6 +34,7 @@ optimized to reduce their cpu, memory, and flash needs without reducing compatib
 - Cover art and save state previews
 - Multiple save slots per game
 - Wifi file manager
+- USB HID gamepad support (on USB OTG host devices)
 - And more!
 
 ### Screenshots

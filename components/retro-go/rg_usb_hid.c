@@ -1,0 +1,657 @@
+#include "rg_system.h"
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+
+#if !defined(RG_STORAGE_USBOTG_HOST)
+#error "RG_INPUT_USB_GAMEPAD requires RG_STORAGE_USBOTG_HOST"
+#endif
+
+#include "rg_usb_hid.h"
+#include "usb/hid_host.h"
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#ifndef RG_USB_GAMEPAD_DEADZONE_PERCENT
+#define RG_USB_GAMEPAD_DEADZONE_PERCENT 25
+#endif
+
+#ifndef RG_USB_GAMEPAD_BUTTON_MAP
+#define RG_USB_GAMEPAD_BUTTON_MAP { \
+    RG_KEY_A, RG_KEY_B, RG_KEY_X, RG_KEY_Y, \
+    RG_KEY_L, RG_KEY_R, RG_KEY_SELECT, RG_KEY_START, \
+    RG_KEY_MENU, RG_KEY_OPTION }
+#endif
+
+#define RG_HID_MAX_FIELDS 96
+#define RG_HID_MAX_USAGES 64
+#define RG_HID_REPORT_MAX 128
+#define RG_HID_REPORT_IDS 256
+
+#define RG_HID_PAGE_GENERIC_DESKTOP 0x01
+#define RG_HID_PAGE_BUTTON 0x09
+
+#define RG_HID_USAGE_X 0x30
+#define RG_HID_USAGE_Y 0x31
+#define RG_HID_USAGE_HAT 0x39
+
+#define RG_HID_MAIN_INPUT 0x08
+#define RG_HID_MAIN_OUTPUT 0x09
+#define RG_HID_MAIN_COLLECTION 0x0A
+#define RG_HID_MAIN_FEATURE 0x0B
+#define RG_HID_MAIN_END_COLLECTION 0x0C
+
+#define RG_HID_GLOBAL_USAGE_PAGE 0x00
+#define RG_HID_GLOBAL_LOGICAL_MIN 0x01
+#define RG_HID_GLOBAL_LOGICAL_MAX 0x02
+#define RG_HID_GLOBAL_REPORT_SIZE 0x07
+#define RG_HID_GLOBAL_REPORT_ID 0x08
+#define RG_HID_GLOBAL_REPORT_COUNT 0x09
+#define RG_HID_GLOBAL_PUSH 0x0A
+#define RG_HID_GLOBAL_POP 0x0B
+
+#define RG_HID_LOCAL_USAGE 0x00
+#define RG_HID_LOCAL_USAGE_MIN 0x01
+#define RG_HID_LOCAL_USAGE_MAX 0x02
+
+typedef struct
+{
+    uint16_t report_id;
+    uint16_t bit_offset;
+    uint16_t segment_start;
+    uint16_t segment_bits;
+    int32_t logical_min;
+    int32_t logical_max;
+    uint16_t usage_page;
+    uint16_t usage;
+    uint8_t bit_size;
+    bool is_constant;
+    bool is_relative;
+} rg_hid_field_t;
+
+typedef struct
+{
+    uint16_t usage_page;
+    int32_t logical_min;
+    int32_t logical_max;
+    uint32_t report_size;
+    uint32_t report_count;
+    uint8_t report_id;
+} rg_hid_global_t;
+
+typedef struct
+{
+    hid_host_device_handle_t handle;
+} rg_usb_hid_msg_t;
+
+static rg_hid_field_t s_fields[RG_HID_MAX_FIELDS];
+static int s_field_count;
+static bool s_has_report_ids;
+static uint32_t s_total_bits;
+
+static uint32_t s_report_state[RG_HID_REPORT_IDS];
+static volatile uint32_t s_gamepad_state;
+static int s_debug_reports;
+
+static hid_host_device_handle_t s_hid_handle;
+static QueueHandle_t s_hid_queue;
+static bool s_hid_installed;
+
+static const uint32_t s_button_map[] = RG_USB_GAMEPAD_BUTTON_MAP;
+
+static const uint32_t s_direction_map[8] = {
+    RG_KEY_UP,
+    RG_KEY_UP | RG_KEY_RIGHT,
+    RG_KEY_RIGHT,
+    RG_KEY_DOWN | RG_KEY_RIGHT,
+    RG_KEY_DOWN,
+    RG_KEY_DOWN | RG_KEY_LEFT,
+    RG_KEY_LEFT,
+    RG_KEY_UP | RG_KEY_LEFT,
+};
+
+static int32_t rg_hid_sign_extend(uint32_t value, uint8_t size)
+{
+    if (size == 0)
+        return 0;
+    if (size < 4 && (value & (1u << (size * 8 - 1))))
+        return (int32_t)(value | (~0u << (size * 8)));
+    return (int32_t)value;
+}
+
+static uint32_t rg_hid_read_bits(const uint8_t *data, size_t length, uint32_t bit_offset, uint8_t bit_size)
+{
+    uint32_t value = 0;
+    for (uint8_t i = 0; i < bit_size; ++i)
+    {
+        uint32_t bit = bit_offset + i;
+        uint32_t byte = bit >> 3;
+        if (byte >= length)
+            break;
+        value |= ((data[byte] >> (bit & 7)) & 1u) << i;
+    }
+    return value;
+}
+
+static int32_t rg_hid_axis_percent(int32_t value, int32_t logical_min, int32_t logical_max)
+{
+    if (logical_max <= logical_min)
+        return 0;
+    int64_t span = (int64_t)logical_max - logical_min;
+    int64_t percent = ((int64_t)value - logical_min) * 200 / span - 100;
+    if (percent < -100)
+        percent = -100;
+    if (percent > 100)
+        percent = 100;
+    return (int32_t)percent;
+}
+
+static uint32_t rg_hid_hat_keys(int32_t value, int32_t logical_min, int32_t logical_max)
+{
+    int64_t span = (int64_t)logical_max - logical_min + 1;
+    int64_t index = (int64_t)value - logical_min;
+
+    if (logical_min == -1 && logical_max == 7)
+        return (value >= 0 && value < 8) ? s_direction_map[value] : 0;
+    if (index < 0)
+        return 0;
+    if (span >= 8)
+        return (index < 8) ? s_direction_map[index] : 0;
+    if (span == 4)
+        return (index < 4) ? s_direction_map[index * 2] : 0;
+    if (span == 2)
+    {
+        if (logical_min < 0)
+            return (value < 0) ? RG_KEY_UP : (value > 0) ? RG_KEY_DOWN : 0;
+        return (index == 0) ? RG_KEY_UP : (index == 1) ? RG_KEY_DOWN : 0;
+    }
+    return 0;
+}
+
+static void rg_hid_add_field(const rg_hid_global_t *global, uint32_t input_flags,
+                             uint32_t report_bits, uint32_t segment_start,
+                             uint32_t segment_bits, uint32_t usage)
+{
+    if (s_field_count >= RG_HID_MAX_FIELDS)
+        return;
+    if (global->report_size == 0 || global->report_size > 32)
+        return;
+
+    rg_hid_field_t *field = &s_fields[s_field_count++];
+    field->report_id = global->report_id;
+    field->bit_offset = report_bits;
+    field->segment_start = segment_start;
+    field->segment_bits = segment_bits;
+    field->bit_size = (uint8_t)global->report_size;
+    field->logical_min = global->logical_min;
+    field->logical_max = global->logical_max;
+    field->usage_page = (uint16_t)(usage >> 16);
+    field->usage = (uint16_t)(usage & 0xFFFF);
+    field->is_constant = (input_flags & 0x01) != 0;
+    field->is_relative = (input_flags & 0x04) != 0;
+}
+
+static int rg_usb_hid_parse_descriptor(const uint8_t *desc, size_t length)
+{
+    rg_hid_global_t global = {0};
+    rg_hid_global_t stack[4];
+    int stack_depth = 0;
+    uint32_t usages[RG_HID_MAX_USAGES];
+    int usage_count = 0;
+    uint32_t usage_min = 0;
+    bool usage_min_set = false;
+    uint32_t report_bits[RG_HID_REPORT_IDS] = {0};
+
+    s_field_count = 0;
+    s_has_report_ids = false;
+
+    size_t pos = 0;
+    while (pos < length)
+    {
+        uint8_t prefix = desc[pos++];
+
+        if (prefix == 0xFE)
+        {
+            if (pos + 2 > length)
+                break;
+            uint8_t data_size = desc[pos++];
+            pos++;
+            pos += data_size;
+            continue;
+        }
+
+        uint8_t size = prefix & 0x03;
+        if (size == 3)
+            size = 4;
+        uint8_t type = (prefix >> 2) & 0x03;
+        uint8_t tag = (prefix >> 4) & 0x0F;
+
+        if (pos + size > length)
+            break;
+
+        uint32_t value = 0;
+        for (uint8_t i = 0; i < size; ++i)
+            value |= (uint32_t)desc[pos + i] << (i * 8);
+        int32_t signed_value = rg_hid_sign_extend(value, size);
+        pos += size;
+
+        if (type == 0)
+        {
+            if (tag == RG_HID_MAIN_INPUT)
+            {
+                uint32_t report_offset = report_bits[global.report_id];
+                for (uint32_t i = 0; i < global.report_count; ++i)
+                {
+                    uint32_t usage = (i < (uint32_t)usage_count) ? usages[i] : 0;
+                    rg_hid_add_field(&global, value, report_offset + i * global.report_size,
+                                     report_offset, global.report_size * global.report_count, usage);
+                }
+                report_bits[global.report_id] += global.report_size * global.report_count;
+                usage_count = 0;
+                usage_min_set = false;
+            }
+            else if (tag == RG_HID_MAIN_OUTPUT || tag == RG_HID_MAIN_FEATURE)
+            {
+                usage_count = 0;
+                usage_min_set = false;
+            }
+            else if (tag == RG_HID_MAIN_COLLECTION || tag == RG_HID_MAIN_END_COLLECTION)
+            {
+                usage_count = 0;
+                usage_min_set = false;
+            }
+        }
+        else if (type == 1)
+        {
+            switch (tag)
+            {
+            case RG_HID_GLOBAL_USAGE_PAGE:
+                global.usage_page = (uint16_t)(value & 0xFFFF);
+                break;
+            case RG_HID_GLOBAL_LOGICAL_MIN:
+                global.logical_min = signed_value;
+                break;
+            case RG_HID_GLOBAL_LOGICAL_MAX:
+                global.logical_max = signed_value;
+                break;
+            case RG_HID_GLOBAL_REPORT_SIZE:
+                global.report_size = value;
+                break;
+            case RG_HID_GLOBAL_REPORT_ID:
+                global.report_id = (uint8_t)value;
+                if (value != 0)
+                    s_has_report_ids = true;
+                break;
+            case RG_HID_GLOBAL_REPORT_COUNT:
+                global.report_count = value;
+                break;
+            case RG_HID_GLOBAL_PUSH:
+                if (stack_depth < (int)RG_COUNT(stack))
+                    stack[stack_depth++] = global;
+                break;
+            case RG_HID_GLOBAL_POP:
+                if (stack_depth > 0)
+                    global = stack[--stack_depth];
+                break;
+            default:
+                break;
+            }
+        }
+        else if (type == 2)
+        {
+            switch (tag)
+            {
+            case RG_HID_LOCAL_USAGE:
+            {
+                if (usage_count >= RG_HID_MAX_USAGES)
+                    break;
+                uint32_t usage = value;
+                if (size != 4)
+                    usage = ((uint32_t)global.usage_page << 16) | (value & 0xFFFF);
+                else if ((usage >> 16) == 0)
+                    usage |= (uint32_t)global.usage_page << 16;
+                usages[usage_count++] = usage;
+                break;
+            }
+            case RG_HID_LOCAL_USAGE_MIN:
+                usage_min = value & 0xFFFF;
+                usage_min_set = true;
+                break;
+            case RG_HID_LOCAL_USAGE_MAX:
+                if (usage_min_set)
+                {
+                    uint32_t usage_max = value & 0xFFFF;
+                    for (uint32_t u = usage_min; u <= usage_max && usage_count < RG_HID_MAX_USAGES; ++u)
+                        usages[usage_count++] = ((uint32_t)global.usage_page << 16) | u;
+                    usage_min_set = false;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    s_total_bits = 0;
+    for (int i = 0; i < RG_HID_REPORT_IDS; ++i)
+        if (report_bits[i] > s_total_bits)
+            s_total_bits = report_bits[i];
+
+    return s_field_count;
+}
+
+static void rg_usb_hid_process_report(const uint8_t *data, size_t length)
+{
+    uint8_t report_id = 0;
+    uint32_t base = 0;
+
+    if (s_has_report_ids)
+    {
+        if (length == 0)
+            return;
+        report_id = data[0];
+        base = 8;
+    }
+
+    uint32_t report_bits = (uint32_t)length * 8;
+    bool full_report = s_has_report_ids || (report_bits >= s_total_bits);
+
+    // Each report only updates the fields it actually carries. Some controllers
+    // alternate between different (partial) report formats under the same report
+    // id; overwriting the whole state there makes a held direction flicker.
+    uint32_t value = 0;
+    uint32_t mask = 0;
+
+    for (int i = 0; i < s_field_count; ++i)
+    {
+        const rg_hid_field_t *field = &s_fields[i];
+        if (field->report_id != report_id)
+            continue;
+        if (field->is_constant)
+            continue;
+
+        uint32_t offset;
+        if (full_report)
+            offset = base + field->bit_offset;
+        else if (field->segment_bits == report_bits)
+            offset = base + field->bit_offset - field->segment_start;
+        else
+            continue;
+
+        if (offset + field->bit_size > report_bits)
+            continue;
+
+        uint32_t raw = rg_hid_read_bits(data, length, offset, field->bit_size);
+        if (field->usage_page == RG_HID_PAGE_BUTTON)
+        {
+            if (field->usage > 0 && field->usage <= RG_COUNT(s_button_map))
+            {
+                uint32_t key = s_button_map[field->usage - 1];
+                mask |= key;
+                if (raw != 0)
+                    value |= key;
+            }
+            continue;
+        }
+
+        if (field->usage_page != RG_HID_PAGE_GENERIC_DESKTOP || field->is_relative)
+            continue;
+
+        int32_t axis = (field->logical_min < 0) ? rg_hid_sign_extend(raw, field->bit_size) : (int32_t)raw;
+
+        if (field->usage == RG_HID_USAGE_X || field->usage == RG_HID_USAGE_Y)
+        {
+            int32_t percent = rg_hid_axis_percent(axis, field->logical_min, field->logical_max);
+            if (field->usage == RG_HID_USAGE_X)
+            {
+                mask |= RG_KEY_LEFT | RG_KEY_RIGHT;
+                if (percent > RG_USB_GAMEPAD_DEADZONE_PERCENT)
+                    value |= RG_KEY_RIGHT;
+                else if (percent < -RG_USB_GAMEPAD_DEADZONE_PERCENT)
+                    value |= RG_KEY_LEFT;
+            }
+            else
+            {
+                mask |= RG_KEY_UP | RG_KEY_DOWN;
+                if (percent > RG_USB_GAMEPAD_DEADZONE_PERCENT)
+                    value |= RG_KEY_DOWN;
+                else if (percent < -RG_USB_GAMEPAD_DEADZONE_PERCENT)
+                    value |= RG_KEY_UP;
+            }
+        }
+        else if (field->usage == RG_HID_USAGE_HAT)
+        {
+            mask |= RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT;
+            value |= rg_hid_hat_keys(axis, field->logical_min, field->logical_max);
+        }
+    }
+
+    uint32_t state = (s_report_state[report_id] & ~mask) | value;
+    s_report_state[report_id] = state;
+
+    uint32_t previous = s_gamepad_state;
+    uint32_t combined = 0;
+    for (int i = 0; i < RG_HID_REPORT_IDS; ++i)
+        combined |= s_report_state[i];
+    s_gamepad_state = combined;
+
+    bool idle_report =
+        (length == 2 && data[0] == 0x00 && data[1] == 0x0E) ||
+        (length == 4 && data[0] == 0xFF && data[1] == 0x07 &&
+         data[2] == 0x00 && data[3] == 0x08);
+    bool interesting = !idle_report || combined != previous;
+    if (interesting && s_debug_reports < 128)
+    {
+        char hex[49];
+        int off = 0;
+        size_t count = length < 16 ? length : 16;
+        for (size_t i = 0; i < count; ++i)
+            off += snprintf(hex + off, sizeof(hex) - off, "%02X ", data[i]);
+        RG_LOGI("rg_usb_hid: state=%08X prev=%08X id=%u len=%u data=%s",
+                (unsigned)combined, (unsigned)previous, report_id, (unsigned)length, hex);
+        s_debug_reports++;
+    }
+}
+
+static void rg_usb_hid_clear_state(hid_host_device_handle_t handle)
+{
+    if (s_hid_handle != handle)
+        return;
+    s_hid_handle = NULL;
+    memset(s_report_state, 0, sizeof(s_report_state));
+    s_gamepad_state = 0;
+}
+
+static void rg_usb_hid_interface_cb(hid_host_device_handle_t handle,
+                                    const hid_host_interface_event_t event,
+                                    void *arg)
+{
+    (void)arg;
+
+    switch (event)
+    {
+    case HID_HOST_INTERFACE_EVENT_INPUT_REPORT:
+    {
+        uint8_t data[RG_HID_REPORT_MAX];
+        size_t length = 0;
+        if (hid_host_device_get_raw_input_report_data(handle, data, sizeof(data), &length) == ESP_OK)
+            rg_usb_hid_process_report(data, length);
+        break;
+    }
+    case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR:
+        rg_usb_hid_clear_state(handle);
+        break;
+    case HID_HOST_INTERFACE_EVENT_DISCONNECTED:
+        rg_usb_hid_clear_state(handle);
+        hid_host_device_close(handle);
+        break;
+    default:
+        break;
+    }
+}
+
+static void rg_usb_hid_task(void *arg)
+{
+    (void)arg;
+    rg_usb_hid_msg_t msg;
+
+    while (xQueueReceive(s_hid_queue, &msg, portMAX_DELAY) == pdTRUE)
+    {
+        if (!msg.handle || s_hid_handle)
+            continue;
+
+        hid_host_dev_params_t params;
+        if (hid_host_device_get_params(msg.handle, &params) != ESP_OK)
+            continue;
+        if (params.proto != HID_PROTOCOL_NONE)
+            continue;
+
+        const hid_host_device_config_t config = {
+            .callback = rg_usb_hid_interface_cb,
+            .callback_arg = NULL,
+        };
+
+        esp_err_t err = hid_host_device_open(msg.handle, &config);
+        if (err != ESP_OK)
+        {
+            RG_LOGW("rg_usb_hid: open failed: %s", esp_err_to_name(err));
+            continue;
+        }
+
+        size_t desc_len = 0;
+        uint8_t *desc = hid_host_get_report_descriptor(msg.handle, &desc_len);
+        int fields = desc ? rg_usb_hid_parse_descriptor(desc, desc_len) : 0;
+        if (desc && desc_len)
+        {
+            for (size_t i = 0; i < desc_len; i += 16)
+            {
+                char hex[49];
+                int off = 0;
+                size_t count = (desc_len - i) < 16 ? (desc_len - i) : 16;
+                for (size_t j = 0; j < count; ++j)
+                    off += snprintf(hex + off, sizeof(hex) - off, "%02X ", desc[i + j]);
+                RG_LOGI("rg_usb_hid: desc[%u] %s", (unsigned)i, hex);
+            }
+        }
+        if (fields <= 0)
+        {
+            RG_LOGW("rg_usb_hid: no usable report fields");
+            hid_host_device_close(msg.handle);
+            continue;
+        }
+
+        for (int i = 0; i < s_field_count; ++i)
+        {
+            const rg_hid_field_t *field = &s_fields[i];
+            if (field->usage_page == RG_HID_PAGE_GENERIC_DESKTOP &&
+                (field->usage == RG_HID_USAGE_X || field->usage == RG_HID_USAGE_Y ||
+                 field->usage == RG_HID_USAGE_HAT))
+                RG_LOGI("rg_usb_hid: axis usage=0x%02X id=%u bits=%u min=%d max=%d",
+                        field->usage, field->report_id, field->bit_size,
+                        (int)field->logical_min, (int)field->logical_max);
+            RG_LOGI("rg_usb_hid: field page=0x%04X usage=0x%04X id=%u off=%u bits=%u min=%d max=%d const=%u rel=%u",
+                    field->usage_page, field->usage, field->report_id, field->bit_offset,
+                    field->bit_size, (int)field->logical_min, (int)field->logical_max,
+                    field->is_constant, field->is_relative);
+        }
+
+        s_hid_handle = msg.handle;
+        memset(s_report_state, 0, sizeof(s_report_state));
+        s_gamepad_state = 0;
+        s_debug_reports = 0;
+
+        err = hid_host_device_start(msg.handle);
+        if (err != ESP_OK)
+        {
+            RG_LOGW("rg_usb_hid: start failed: %s", esp_err_to_name(err));
+            s_hid_handle = NULL;
+            hid_host_device_close(msg.handle);
+            continue;
+        }
+
+        RG_LOGI("rg_usb_hid: gamepad connected (iface %u, %d fields)", params.iface_num, fields);
+    }
+}
+
+static void rg_usb_hid_device_cb(hid_host_device_handle_t handle,
+                                 const hid_host_driver_event_t event,
+                                 void *arg)
+{
+    (void)arg;
+
+    if (event == HID_HOST_DRIVER_EVENT_CONNECTED && s_hid_queue)
+    {
+        rg_usb_hid_msg_t msg = {.handle = handle};
+        xQueueSend(s_hid_queue, &msg, 0);
+    }
+}
+
+esp_err_t rg_usb_hid_init(void)
+{
+    if (s_hid_installed)
+        return ESP_OK;
+
+    if (!s_hid_queue)
+    {
+        s_hid_queue = xQueueCreate(4, sizeof(rg_usb_hid_msg_t));
+        if (!s_hid_queue)
+            return ESP_ERR_NO_MEM;
+    }
+
+    const hid_host_driver_config_t config = {
+        .create_background_task = true,
+        .task_priority = 5,
+        .stack_size = 4096,
+        .core_id = tskNO_AFFINITY,
+        .callback = rg_usb_hid_device_cb,
+        .callback_arg = NULL,
+    };
+
+    esp_err_t err = hid_host_install(&config);
+    if (err != ESP_OK)
+    {
+        RG_LOGE("rg_usb_hid: install failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    if (xTaskCreate(rg_usb_hid_task, "rg_usb_hid", 4096, NULL, 5, NULL) != pdPASS)
+    {
+        RG_LOGE("rg_usb_hid: task create failed");
+        hid_host_uninstall();
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_hid_installed = true;
+    RG_LOGI("rg_usb_hid: ready");
+    return ESP_OK;
+}
+
+void rg_usb_hid_deinit(void)
+{
+    if (s_hid_handle)
+    {
+        hid_host_device_close(s_hid_handle);
+        s_hid_handle = NULL;
+    }
+    s_gamepad_state = 0;
+    memset(s_report_state, 0, sizeof(s_report_state));
+
+    if (s_hid_installed)
+    {
+        esp_err_t err = hid_host_uninstall();
+        if (err != ESP_OK)
+            RG_LOGW("rg_usb_hid: uninstall failed: %s", esp_err_to_name(err));
+        s_hid_installed = false;
+    }
+}
+
+uint32_t rg_usb_hid_get_state(void)
+{
+    return s_gamepad_state;
+}
+
+#endif

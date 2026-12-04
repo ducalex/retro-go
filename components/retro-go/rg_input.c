@@ -2,6 +2,10 @@
 #include "rg_input.h"
 #include "rg_audio.h"
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+#include "rg_usb_hid.h"
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -375,6 +379,10 @@ bool rg_input_read_gamepad_raw(uint32_t *out)
         if (state == keymap_virt[i].src)
             state = keymap_virt[i].key;
     }
+#endif
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+    state |= rg_usb_hid_get_state();
 #endif
 
     if (out)

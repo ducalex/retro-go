@@ -717,6 +717,10 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
 #include "soc/usb_wrap_struct.h"
 #endif
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+#include "rg_usb_hid.h"
+#endif
+
 /* USB Host Mass Storage support. A background task installs the USB host
  * library and MSC driver, then enumerates connected USB drives and mounts each
  * one at /usb0, /usb1, ... (see RG_STORAGE_USB_MOUNT_PATH). The main storage
@@ -820,7 +824,11 @@ static void rg_usb_host_task(void *arg)
         return;
     }
 
-    RG_LOGI("rg_usb: host installed, waiting for USB mass storage devices");
+    RG_LOGI("rg_usb: host installed, waiting for USB devices");
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+    rg_usb_hid_init();
+#endif
 
     for (;;)
     {
@@ -947,6 +955,10 @@ static void rg_storage_usb_deinit(void)
         rg_usb_devices[i] = NULL;
     }
     rg_usb_mount_count = 0;
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+    rg_usb_hid_deinit();
+#endif
 
     msc_host_uninstall();
     /* usb_host_uninstall() must be called from the host task itself (see the
