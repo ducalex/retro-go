@@ -89,6 +89,8 @@ static uint16_t read_reg(uint32_t reg)
         return input_joy0dat();
     case 0x00C:                     /* JOY1DAT: the joystick */
         return input_joy1dat();
+    case 0x014:                     /* JOY2DAT: the second joystick */
+        return input_joy2dat();
     case 0x00E:                     /* CLXDAT: cleared by reading */
         return display_clxdat();
     case 0x010:                     /* ADKCONR */
