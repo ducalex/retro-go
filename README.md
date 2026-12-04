@@ -184,6 +184,9 @@ If you wish to build or modify Retro-Go, you can find help in the following docu
 - The Genesis emulator is a port of [Gwenesis](https://github.com/bzhxx/gwenesis/) by bzhxx.
 - The Game & Watch emulator is a port of [lcd-game-emulator](https://github.com/bzhxx/lcd-game-emulator) by bzhxx.
 - The MSX emulator is a port of [fMSX](https://fms.komkon.org/fMSX/) by Marat Fayzullin.
+- The MP3 Player was developed for Retro-Go and includes USB Host Mass Storage support for FAT32 USB sticks.
+- The Amiga-Go port was developed for Retro-Go and is based on the esp32ami and esp32emu cores.
+- The USB Host Mass Storage / Hub / Gamepad design was contributed by [hagbardZ](https://github.com/hagbardZ).
 - PNG support is provided by [lodepng](https://github.com/lvandeve/lodepng/).
 - PCE cover art is from [Christian_Haitian](https://github.com/christianhaitian).
 - Some icons from [Rokey](https://iconarchive.com/show/seed-icons-by-rokey.html).
