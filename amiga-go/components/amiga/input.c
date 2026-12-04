@@ -37,6 +37,7 @@ static struct {
     volatile uint8_t mx, my;
     volatile uint8_t buttons;       /* bit 0 left, 1 right, 2 middle */
     volatile uint8_t joy;
+    volatile uint8_t joy2;
 } s_in;
 
 /* Text being typed (amiga_type(), stepped by input_frame()) */
@@ -220,6 +221,11 @@ void amiga_joystick(uint8_t bits)
     s_in.joy = bits;
 }
 
+void amiga_joystick2(uint8_t bits)
+{
+    s_in.joy2 = bits;
+}
+
 uint16_t input_joy0dat(void)
 {
     return (uint16_t)(s_in.my << 8 | s_in.mx);
@@ -229,6 +235,26 @@ uint16_t input_joy0dat(void)
 uint16_t input_joy1dat(void)
 {
     uint8_t j = s_in.joy;
+    uint16_t v = 0;
+    if (j & AMIGA_JOY_RIGHT) {
+        v |= 0x0002;
+    }
+    if (j & AMIGA_JOY_LEFT) {
+        v |= 0x0200;
+    }
+    if (((j & AMIGA_JOY_DOWN) != 0) != ((v & 0x0002) != 0)) {
+        v |= 0x0001;
+    }
+    if (((j & AMIGA_JOY_UP) != 0) != ((v & 0x0200) != 0)) {
+        v |= 0x0100;
+    }
+    return v;
+}
+
+/* JOY2DAT: second joystick (player 2) */
+uint16_t input_joy2dat(void)
+{
+    uint8_t j = s_in.joy2;
     uint16_t v = 0;
     if (j & AMIGA_JOY_RIGHT) {
         v |= 0x0002;
