@@ -31,10 +31,14 @@
 #define RG_HID_MAX_USAGES 64
 #define RG_HID_REPORT_MAX 128
 #define RG_HID_REPORT_IDS 256
-#define RG_USB_HID_MAX_GAMEPADS 2
+#define RG_USB_HID_MAX_GAMEPADS 4
 
 #define RG_HID_PAGE_GENERIC_DESKTOP 0x01
+#define RG_HID_PAGE_KEYBOARD 0x07
 #define RG_HID_PAGE_BUTTON 0x09
+
+#define RG_USB_HID_KEY_EVENTS 64
+#define RG_USB_HID_KEY_BYTES 32
 
 #define RG_HID_USAGE_X 0x30
 #define RG_HID_USAGE_Y 0x31
@@ -96,17 +100,55 @@ typedef struct
     int field_count;
     bool has_report_ids;
     bool started;
+    bool is_keyboard;
+    uint8_t keyboard_keys[RG_USB_HID_KEY_BYTES];
     uint32_t total_bits;
     uint32_t report_state[RG_HID_REPORT_IDS];
     int debug_reports;
 } rg_usb_hid_device_t;
 
+typedef struct
+{
+    uint8_t usage;
+    bool pressed;
+} rg_usb_hid_key_event_t;
+
 static rg_usb_hid_device_t s_devices[RG_USB_HID_MAX_GAMEPADS];
 static volatile uint32_t s_gamepad_states[RG_USB_HID_MAX_GAMEPADS];
+static volatile uint32_t s_keyboard_gamepad_state;
+static volatile bool s_keyboard_gamepad_enabled = true;
+static volatile uint8_t s_keyboard_modifiers;
 static QueueHandle_t s_hid_queue;
+static QueueHandle_t s_key_queue;
 static bool s_hid_installed;
 
 static const uint32_t s_button_map[] = RG_USB_GAMEPAD_BUTTON_MAP;
+
+typedef struct
+{
+    uint8_t usage;
+    uint32_t key;
+} rg_usb_hid_keymap_t;
+
+// Navigation always, plus the layout emulators commonly use (Z/X/A/S and Q/W).
+static const rg_usb_hid_keymap_t s_keyboard_map[] = {
+    {0x28, RG_KEY_A},        // Enter
+    {0x29, RG_KEY_B},        // Escape
+    {0x2A, RG_KEY_B},        // Backspace
+    {0x2C, RG_KEY_A},        // Space
+    {0x2B, RG_KEY_SELECT},   // Tab
+    {0x4F, RG_KEY_RIGHT},
+    {0x50, RG_KEY_LEFT},
+    {0x51, RG_KEY_DOWN},
+    {0x52, RG_KEY_UP},
+    {0x1D, RG_KEY_A},        // Z
+    {0x1B, RG_KEY_B},        // X
+    {0x04, RG_KEY_Y},        // A
+    {0x16, RG_KEY_X},        // S
+    {0x14, RG_KEY_L},        // Q
+    {0x1A, RG_KEY_R},        // W
+    {0x4A, RG_KEY_MENU},     // Home
+};
 
 static const uint32_t s_direction_map[8] = {
     RG_KEY_UP,
@@ -135,6 +177,52 @@ static int rg_usb_hid_find_free_device(void)
     return -1;
 }
 
+static void rg_usb_hid_queue_key(uint8_t usage, bool pressed)
+{
+    if (!s_key_queue)
+        return;
+
+    rg_usb_hid_key_event_t event = {.usage = usage, .pressed = pressed};
+    if (xQueueSend(s_key_queue, &event, 0) != pdTRUE)
+    {
+        rg_usb_hid_key_event_t dropped;
+        xQueueReceive(s_key_queue, &dropped, 0);
+        xQueueSend(s_key_queue, &event, 0);
+    }
+}
+
+static uint32_t rg_usb_hid_keyboard_gamepad_state(const uint8_t keys[RG_USB_HID_KEY_BYTES])
+{
+    uint32_t state = 0;
+
+    for (size_t i = 0; i < RG_COUNT(s_keyboard_map); ++i)
+    {
+        uint8_t usage = s_keyboard_map[i].usage;
+        if (keys[usage >> 3] & (1u << (usage & 7)))
+            state |= s_keyboard_map[i].key;
+    }
+
+    return state;
+}
+
+static void rg_usb_hid_reset_keyboard_state(rg_usb_hid_device_t *device)
+{
+    for (int byte = 0; byte < RG_USB_HID_KEY_BYTES; ++byte)
+    {
+        uint8_t pressed = device->keyboard_keys[byte];
+        while (pressed)
+        {
+            int bit = __builtin_ctz(pressed);
+            rg_usb_hid_queue_key((uint8_t)(byte * 8 + bit), false);
+            pressed &= (uint8_t)(pressed - 1);
+        }
+    }
+
+    memset(device->keyboard_keys, 0, sizeof(device->keyboard_keys));
+    s_keyboard_modifiers = 0;
+    s_keyboard_gamepad_state = 0;
+}
+
 static void rg_usb_hid_reset_report_state(rg_usb_hid_device_t *device)
 {
     if (!device)
@@ -142,6 +230,8 @@ static void rg_usb_hid_reset_report_state(rg_usb_hid_device_t *device)
     memset(device->report_state, 0, sizeof(device->report_state));
     device->debug_reports = 0;
     s_gamepad_states[device - s_devices] = 0;
+    if (device->is_keyboard)
+        rg_usb_hid_reset_keyboard_state(device);
 }
 
 static void rg_usb_hid_release_device(rg_usb_hid_device_t *device)
@@ -155,6 +245,7 @@ static void rg_usb_hid_release_device(rg_usb_hid_device_t *device)
     device->started = false;
     device->total_bits = 0;
     rg_usb_hid_reset_report_state(device);
+    device->is_keyboard = false;
 }
 
 static int32_t rg_hid_sign_extend(uint32_t value, uint8_t size)
@@ -406,6 +497,8 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
 
     uint32_t report_bits = (uint32_t)length * 8;
     bool full_report = device->has_report_ids || (report_bits >= device->total_bits);
+    uint8_t keyboard_keys[RG_USB_HID_KEY_BYTES] = {0};
+    bool keyboard_report = false;
 
     // Each report only updates the fields it actually carries. Some controllers
     // alternate between different (partial) report formats under the same report
@@ -433,6 +526,29 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
             continue;
 
         uint32_t raw = rg_hid_read_bits(data, length, offset, field->bit_size);
+        if (field->usage_page == RG_HID_PAGE_KEYBOARD)
+        {
+            // Array fields (boot keyboard) carry usage IDs as values; bitfield
+            // fields (NKRO/modifiers) carry one bit per usage. A keyboard that
+            // advertises an empty array still has modifier bitfields.
+            if (field->bit_size >= 7)
+            {
+                uint8_t usage = (uint8_t)raw;
+                if (usage >= 0x04 && usage <= 0xE7)
+                    keyboard_keys[usage >> 3] |= (uint8_t)(1u << (usage & 7));
+            }
+            else if (field->bit_size == 1 && field->usage >= 0x04 && field->usage <= 0xE7)
+            {
+                if (raw != 0)
+                {
+                    uint8_t usage = (uint8_t)field->usage;
+                    keyboard_keys[usage >> 3] |= (uint8_t)(1u << (usage & 7));
+                }
+            }
+            keyboard_report = true;
+            continue;
+        }
+
         if (field->usage_page == RG_HID_PAGE_BUTTON)
         {
             if (field->usage > 0 && field->usage <= RG_COUNT(s_button_map))
@@ -477,6 +593,35 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
         }
     }
 
+    if (device->is_keyboard && keyboard_report)
+    {
+        for (int byte = 0; byte < RG_USB_HID_KEY_BYTES; ++byte)
+        {
+            uint8_t changed = device->keyboard_keys[byte] ^ keyboard_keys[byte];
+            while (changed)
+            {
+                int bit = __builtin_ctz(changed);
+                bool pressed = (keyboard_keys[byte] >> bit) & 1;
+                rg_usb_hid_queue_key((uint8_t)(byte * 8 + bit), pressed);
+                changed &= (uint8_t)(changed - 1);
+            }
+        }
+
+        memcpy(device->keyboard_keys, keyboard_keys, sizeof(device->keyboard_keys));
+
+        uint8_t modifiers = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            uint8_t usage = (uint8_t)(0xE0 + i);
+            if (keyboard_keys[usage >> 3] & (1u << (usage & 7)))
+                modifiers |= (uint8_t)(1u << i);
+        }
+        s_keyboard_modifiers = modifiers;
+        s_keyboard_gamepad_state = s_keyboard_gamepad_enabled
+            ? rg_usb_hid_keyboard_gamepad_state(device->keyboard_keys)
+            : 0;
+    }
+
     uint32_t state = (device->report_state[report_id] & ~mask) | value;
     device->report_state[report_id] = state;
 
@@ -484,7 +629,8 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
     uint32_t combined = 0;
     for (int i = 0; i < RG_HID_REPORT_IDS; ++i)
         combined |= device->report_state[i];
-    s_gamepad_states[slot] = combined;
+    if (!device->is_keyboard)
+        s_gamepad_states[slot] = combined;
 
     bool idle_report =
         (length == 2 && data[0] == 0x00 && data[1] == 0x0E) ||
@@ -560,7 +706,7 @@ static void rg_usb_hid_task(void *arg)
             rg_usb_hid_release_device(device);
             continue;
         }
-        if (params.proto != HID_PROTOCOL_NONE)
+        if (params.proto != HID_PROTOCOL_NONE && params.proto != HID_PROTOCOL_KEYBOARD)
         {
             rg_usb_hid_release_device(device);
             continue;
@@ -601,6 +747,16 @@ static void rg_usb_hid_task(void *arg)
             continue;
         }
 
+        device->is_keyboard = false;
+        for (int i = 0; i < device->field_count; ++i)
+        {
+            if (device->fields[i].usage_page == RG_HID_PAGE_KEYBOARD)
+            {
+                device->is_keyboard = true;
+                break;
+            }
+        }
+
         for (int i = 0; i < device->field_count; ++i)
         {
             const rg_hid_field_t *field = &device->fields[i];
@@ -627,7 +783,9 @@ static void rg_usb_hid_task(void *arg)
             continue;
         }
 
-        RG_LOGI("rg_usb_hid: gamepad %d connected (iface %u, %d fields)", msg.device, params.iface_num, fields);
+        RG_LOGI("rg_usb_hid: %s %d connected (iface %u, %d fields)",
+                device->is_keyboard ? "keyboard" : "gamepad",
+                msg.device, params.iface_num, fields);
     }
 }
 
@@ -654,6 +812,7 @@ static void rg_usb_hid_device_cb(hid_host_device_handle_t handle,
         device->field_count = 0;
         device->has_report_ids = false;
         device->started = false;
+        device->is_keyboard = false;
         device->total_bits = 0;
         rg_usb_hid_reset_report_state(device);
     }
@@ -674,6 +833,16 @@ esp_err_t rg_usb_hid_init(void)
         if (!s_hid_queue)
             return ESP_ERR_NO_MEM;
     }
+
+    if (!s_key_queue)
+    {
+        s_key_queue = xQueueCreate(RG_USB_HID_KEY_EVENTS, sizeof(rg_usb_hid_key_event_t));
+        if (!s_key_queue)
+            return ESP_ERR_NO_MEM;
+    }
+
+    s_keyboard_gamepad_state = 0;
+    s_keyboard_modifiers = 0;
 
     const hid_host_driver_config_t config = {
         .create_background_task = true,
@@ -715,16 +884,70 @@ void rg_usb_hid_deinit(void)
             RG_LOGW("rg_usb_hid: uninstall failed: %s", esp_err_to_name(err));
         s_hid_installed = false;
     }
+
+    if (s_key_queue)
+    {
+        vQueueDelete(s_key_queue);
+        s_key_queue = NULL;
+    }
+    s_keyboard_gamepad_state = 0;
+    s_keyboard_modifiers = 0;
 }
 
 uint32_t rg_usb_hid_get_state(void)
 {
-    return s_gamepad_states[0];
+    return s_gamepad_states[0] | s_keyboard_gamepad_state;
 }
 
 uint32_t rg_usb_hid_get_state2(void)
 {
     return s_gamepad_states[1];
+}
+
+bool rg_usb_hid_get_key_event(uint8_t *usage, bool *pressed)
+{
+    rg_usb_hid_key_event_t event;
+    if (!s_key_queue || xQueueReceive(s_key_queue, &event, 0) != pdTRUE)
+        return false;
+    if (usage)
+        *usage = event.usage;
+    if (pressed)
+        *pressed = event.pressed;
+    return true;
+}
+
+void rg_usb_hid_flush_key_events(void)
+{
+    rg_usb_hid_key_event_t event;
+    while (s_key_queue && xQueueReceive(s_key_queue, &event, 0) == pdTRUE)
+        ;
+}
+
+bool rg_usb_hid_keyboard_connected(void)
+{
+    for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+        if (s_devices[i].handle && s_devices[i].is_keyboard)
+            return true;
+    return false;
+}
+
+uint8_t rg_usb_hid_keyboard_modifiers(void)
+{
+    return s_keyboard_modifiers;
+}
+
+void rg_usb_hid_set_keyboard_gamepad(bool enabled)
+{
+    s_keyboard_gamepad_enabled = enabled;
+
+    uint32_t state = 0;
+    if (enabled)
+    {
+        for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+            if (s_devices[i].handle && s_devices[i].is_keyboard)
+                state |= rg_usb_hid_keyboard_gamepad_state(s_devices[i].keyboard_keys);
+    }
+    s_keyboard_gamepad_state = state;
 }
 
 #endif

@@ -49,6 +49,11 @@ The full image with launcher + amiga-go is written to
   directions also feed the Amiga joystick, so joystick and mouse based games
   both get movement.
 - Keyboard-ish keys: START -> Return, SELECT -> Space.
+- USB keyboard (Martendo32 USB OTG host): typing is forwarded to the emulated
+  Amiga as native key events, so Workbench and keyboard-driven software work.
+  F1-F10, the cursor keys, Caps Lock, Delete, Help and the numeric keypad are
+  mapped to their Amiga counterparts. F12 opens the Retro-Go game menu (the
+  keyboard does not double as a gamepad in amiga-go).
 
 ## Audio
 

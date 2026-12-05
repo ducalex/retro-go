@@ -7,6 +7,10 @@
 #include <rg_system.h>
 #include <amiga.h>
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+#include <rg_usb_hid.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +41,10 @@ static bool disk_pick_requested;
 static uint32_t last_buttons;
 static uint8_t pending_key;
 static int pending_key_frames;
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+static bool hid_menu_requested;
+#endif
 
 static const char *SETTING_MODEL = "model";
 
@@ -524,6 +532,69 @@ static uint8_t gamepad_to_joystick(uint32_t buttons)
     return joystick;
 }
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+static uint8_t hid_usage_to_amiga(uint8_t usage)
+{
+    static const uint8_t ascii_map[] = {
+        0x20, 0x35, 0x33, 0x22, 0x12, 0x23, 0x24, 0x25, 0x17, 0x26, 0x27, 0x28,
+        0x37, 0x36, 0x18, 0x19, 0x10, 0x13, 0x21, 0x14, 0x16, 0x34, 0x11, 0x32,
+        0x15, 0x31,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+        0x44, 0x45, 0x41, 0x42, 0x40, 0x0B, 0x0C, 0x1A, 0x1B, 0x0D,
+        0x2B, 0x29, 0x2A, 0x00, 0x38, 0x39, 0x3A,
+    };
+    static const uint8_t modifier_map[] = {
+        0x63, 0x60, 0x64, 0x66, 0x63, 0x61, 0x65, 0x67,
+    };
+    static const uint8_t keypad_map[] = {
+        0x1D, 0x1E, 0x1F, 0x2D, 0x2E, 0x2F, 0x3D, 0x3E, 0x3F, 0x0F, 0x3C,
+    };
+
+    if (usage >= 0x04 && usage <= 0x38)
+        return ascii_map[usage - 0x04];
+    if (usage >= 0x3A && usage <= 0x43)
+        return (uint8_t)(0x50 + (usage - 0x3A)); /* F1..F10 */
+    if (usage >= 0x59 && usage <= 0x63)
+        return keypad_map[usage - 0x59];
+    if (usage >= 0xE0 && usage <= 0xE7)
+        return modifier_map[usage - 0xE0];
+
+    switch (usage) {
+    case 0x39: return 0x62; /* Caps Lock */
+    case 0x4C: return 0x46; /* Delete */
+    case 0x4F: return 0x4E; /* Right */
+    case 0x50: return 0x4F; /* Left */
+    case 0x51: return 0x4D; /* Down */
+    case 0x52: return 0x4C; /* Up */
+    case 0x54: return 0x5C; /* Keypad / */
+    case 0x55: return 0x5D; /* Keypad * */
+    case 0x56: return 0x4A; /* Keypad - */
+    case 0x57: return 0x5E; /* Keypad + */
+    case 0x58: return 0x43; /* Keypad Enter */
+    case 0x64: return 0x30; /* ISO extra key */
+    case 0x75: return 0x5F; /* Help */
+    default:   return 0xFF;
+    }
+}
+
+static void poll_usb_keyboard(void)
+{
+    uint8_t usage;
+    bool pressed;
+
+    while (rg_usb_hid_get_key_event(&usage, &pressed)) {
+        if (usage == 0x45) { /* F12 */
+            if (pressed)
+                hid_menu_requested = true;
+            continue;
+        }
+        uint8_t code = hid_usage_to_amiga(usage);
+        if (code != 0xFF)
+            amiga_key(code, pressed);
+    }
+}
+#endif
+
 static bool insert_content(const char *path)
 {
     if (!path || !path[0])
@@ -571,6 +642,10 @@ void app_main(void)
     app = rg_system_init(&system_config);
     app->frameskip = 0;
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+    rg_usb_hid_set_keyboard_gamepad(false);
+#endif
+
     if (!rg_settings_exists(NS_APP, "DispScaling"))
         rg_display_set_scaling(RG_DISPLAY_SCALING_FULL);
 
@@ -602,9 +677,17 @@ void app_main(void)
         const uint32_t pressed = buttons & ~last_buttons;
         last_buttons = buttons;
 
-        if (buttons & (RG_KEY_MENU | RG_KEY_OPTION)) {
+#if defined(RG_INPUT_USB_GAMEPAD)
+        poll_usb_keyboard();
+        const bool menu_requested = hid_menu_requested;
+        hid_menu_requested = false;
+#else
+        const bool menu_requested = false;
+#endif
+
+        if ((buttons & (RG_KEY_MENU | RG_KEY_OPTION)) || menu_requested) {
             rg_audio_set_mute(true);
-            if (buttons & RG_KEY_MENU)
+            if ((buttons & RG_KEY_MENU) || menu_requested)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
@@ -616,6 +699,9 @@ void app_main(void)
             last_buttons = rg_input_read_gamepad();
             while (rg_input_read_gamepad() & (RG_KEY_MENU | RG_KEY_OPTION))
                 rg_task_delay(20);
+#if defined(RG_INPUT_USB_GAMEPAD)
+            rg_usb_hid_flush_key_events();
+#endif
             continue;
         }
 
@@ -626,6 +712,9 @@ void app_main(void)
             }
             virtual_keyboard_session();
             last_buttons = rg_input_read_gamepad();
+#if defined(RG_INPUT_USB_GAMEPAD)
+            rg_usb_hid_flush_key_events();
+#endif
             continue;
         }
 

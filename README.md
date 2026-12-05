@@ -34,7 +34,7 @@ optimized to reduce their cpu, memory, and flash needs without reducing compatib
 - Cover art and save state previews
 - Multiple save slots per game
 - Wifi file manager
-- USB HID gamepad support (on USB OTG host devices; Martendo32 supports two USB joysticks/gamepads via a USB hub)
+- USB HID gamepad and keyboard support (on USB OTG host devices; Martendo32 supports two USB joysticks/gamepads via a USB hub). Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard.
 - And more!
 
 ### Screenshots

@@ -96,8 +96,6 @@ static uint16_t read_reg(uint32_t reg)
     case 0x010:                     /* ADKCONR */
         return ami.adkcon;
     case 0x012:                     /* POT0DAT, POT1DAT */
-    case 0x014:
-        return 0;
     case 0x016: {                   /* POTGOR: outputs as written, inputs pulled up;
                                        a button pulls a pin low either way (input.device
                                        drives them high: $FF00) */

@@ -12,7 +12,7 @@ You will need a working installation of [esp-idf](https://docs.espressif.com/pro
 _Note: As of retro-go 1.47, I use 5.1. I used 4.4 for 1.44 to 1.46, 4.3 for 1.35 to 1.43, and 4.1 was used for 1.20 to 1.34._
 
 
-### For Martendo32: use esp-idf v5.3.5 !!!
+### For Martendo32: use esp-idf v5.5.4 !!!
 
 ### HDMI IPS Version - favourite emulators:
 python rg_tool.py --target martendo32-ips-hdmi release launcher retro-core mp3-player snes9x retro-core amiga-go quake2-go mk64-go gwenesis opentyrian prboom-go duke3d-go gbsp --no-networking
@@ -20,8 +20,10 @@ python rg_tool.py --target martendo32-ips-hdmi release launcher retro-core mp3-p
 
 ### HDMI IPS Version with several emulators/games:
 
+       python rg_tool.py --target martendo32-ips-hdmi release launcher retro-core mp3-player snes9x retro-core amiga-go quake2-go mk64-go gwenesis opentyrian prboom-go duke3d-go gbsp --no-networking
+or:
        python rg_tool.py --target martendo32-ips-hdmi build-img launcher mp3-player snes9x retro-core prboom-go fmsx bootstrap openlara celeste cannonball classicube duke3d-go quake-go gwenesis gbsp ngp-go stella --no-networking
-
+or:
        python rg_tool.py --target martendo32-ips-hdmi release launcher mp3-player snes9x retro-core prboom-go fmsx openlara celeste cannonball classicube duke3d-go quake-go gwenesis gbsp ngp-go frodo --no-networking
 
 
