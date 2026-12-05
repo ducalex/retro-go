@@ -85,12 +85,12 @@ static uint16_t read_reg(uint32_t reg)
     case 0x006:                     /* VHPOSR */
         beam(&line, &h);
         return ((line & 0xFF) << 8) | h;
-    case 0x00A:                     /* JOY0DAT: the mouse */
+    case 0x00A:                     /* JOY0DAT: port 1, the mouse or joystick 2 */
         return input_joy0dat();
-    case 0x00C:                     /* JOY1DAT: the joystick */
+    case 0x00C:                     /* JOY1DAT: port 2, the joystick */
         return input_joy1dat();
-    case 0x014:                     /* JOY2DAT: the second joystick */
-        return input_joy2dat();
+    case 0x014:                     /* POT1DAT: not emulated */
+        return 0;
     case 0x00E:                     /* CLXDAT: cleared by reading */
         return display_clxdat();
     case 0x010:                     /* ADKCONR */

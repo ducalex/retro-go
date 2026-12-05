@@ -37,7 +37,8 @@ static struct {
     volatile uint8_t mx, my;
     volatile uint8_t buttons;       /* bit 0 left, 1 right, 2 middle */
     volatile uint8_t joy;
-    volatile uint8_t joy2;
+    volatile uint8_t joy2;          /* the second joystick, on port 1 */
+    volatile bool joy2_on_port1;
 } s_in;
 
 /* Text being typed (amiga_type(), stepped by input_frame()) */
@@ -226,56 +227,64 @@ void amiga_joystick2(uint8_t bits)
     s_in.joy2 = bits;
 }
 
+/* With a second joystick plugged in, port 1 is a joystick (the mouse is
+ * unavailable); otherwise port 1 stays the mouse.
+ */
+void amiga_port1_joystick(bool enabled)
+{
+    s_in.joy2_on_port1 = enabled;
+    if (!enabled) {
+        s_in.joy2 = 0;
+    }
+}
+
+/* A joystick's direction bits in a JOYxDAT register: right bit 1, left
+ * bit 9, down bit 0 ^ bit 1, up bit 8 ^ bit 9
+ */
+static uint16_t joy_dat(uint8_t j)
+{
+    uint16_t v = 0;
+    if (j & AMIGA_JOY_RIGHT) {
+        v |= 0x0002;
+    }
+    if (j & AMIGA_JOY_LEFT) {
+        v |= 0x0200;
+    }
+    if (((j & AMIGA_JOY_DOWN) != 0) != ((v & 0x0002) != 0)) {
+        v |= 0x0001;
+    }
+    if (((j & AMIGA_JOY_UP) != 0) != ((v & 0x0200) != 0)) {
+        v |= 0x0100;
+    }
+    return v;
+}
+
+/* JOY0DAT: port 1, the mouse's counters or the second joystick */
 uint16_t input_joy0dat(void)
 {
+    if (s_in.joy2_on_port1) {
+        return joy_dat(s_in.joy2);
+    }
     return (uint16_t)(s_in.my << 8 | s_in.mx);
 }
 
-/* JOY1DAT: right bit 1, left bit 9, down bit 0 ^ bit 1, up bit 8 ^ bit 9 */
+/* JOY1DAT: port 2, the first joystick */
 uint16_t input_joy1dat(void)
 {
-    uint8_t j = s_in.joy;
-    uint16_t v = 0;
-    if (j & AMIGA_JOY_RIGHT) {
-        v |= 0x0002;
-    }
-    if (j & AMIGA_JOY_LEFT) {
-        v |= 0x0200;
-    }
-    if (((j & AMIGA_JOY_DOWN) != 0) != ((v & 0x0002) != 0)) {
-        v |= 0x0001;
-    }
-    if (((j & AMIGA_JOY_UP) != 0) != ((v & 0x0200) != 0)) {
-        v |= 0x0100;
-    }
-    return v;
+    return joy_dat(s_in.joy);
 }
 
-/* JOY2DAT: second joystick (player 2) */
-uint16_t input_joy2dat(void)
-{
-    uint8_t j = s_in.joy2;
-    uint16_t v = 0;
-    if (j & AMIGA_JOY_RIGHT) {
-        v |= 0x0002;
-    }
-    if (j & AMIGA_JOY_LEFT) {
-        v |= 0x0200;
-    }
-    if (((j & AMIGA_JOY_DOWN) != 0) != ((v & 0x0002) != 0)) {
-        v |= 0x0001;
-    }
-    if (((j & AMIGA_JOY_UP) != 0) != ((v & 0x0200) != 0)) {
-        v |= 0x0100;
-    }
-    return v;
-}
-
-/* CIA-A PRA bits 7 (port 2 fire) and 6 (port 1: the left button), active low */
+/* CIA-A PRA bits 7 (port 2 fire) and 6 (port 1 fire or the left mouse
+ * button), active low
+ */
 uint8_t input_fire(void)
 {
     uint8_t v = 0xC0;
-    if (s_in.buttons & 1) {
+    if (s_in.joy2_on_port1) {
+        if (s_in.joy2 & AMIGA_JOY_FIRE) {
+            v &= ~0x40;
+        }
+    } else if (s_in.buttons & 1) {
         v &= ~0x40;
     }
     if (s_in.joy & AMIGA_JOY_FIRE) {
@@ -285,16 +294,23 @@ uint8_t input_fire(void)
 }
 
 /* POTGO's input pins pulled low: port 1's right (DATLY, bit 10) and middle
- * (DATLX, 8) buttons, port 2's second button (DATRY, 14)
+ * (DATLX, 8) mouse buttons or the second joystick's second button (also
+ * DATLY), and port 2's second button (DATRY, 14)
  */
 uint16_t input_pot_low(void)
 {
     uint16_t v = 0;
-    if (s_in.buttons & 2) {
-        v |= 0x0400;
-    }
-    if (s_in.buttons & 4) {
-        v |= 0x0100;
+    if (s_in.joy2_on_port1) {
+        if (s_in.joy2 & AMIGA_JOY_FIRE2) {
+            v |= 0x0400;
+        }
+    } else {
+        if (s_in.buttons & 2) {
+            v |= 0x0400;
+        }
+        if (s_in.buttons & 4) {
+            v |= 0x0100;
+        }
     }
     if (s_in.joy & AMIGA_JOY_FIRE2) {
         v |= 0x4000;

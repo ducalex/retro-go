@@ -728,18 +728,28 @@ void app_main(void)
                 amiga_key(pending_key, false);
         }
 
+        /* A second gamepad is player 2's joystick on Amiga port 1; the
+         * mouse (also port 1) then steps aside. */
+#if defined(RG_INPUT_USB_GAMEPAD)
+        const bool port1_joystick = rg_usb_hid_gamepad_connected(1);
+#else
+        const bool port1_joystick = false;
+#endif
+        amiga_port1_joystick(port1_joystick);
         amiga_joystick(gamepad_to_joystick(buttons));
-        amiga_joystick2(gamepad_to_joystick(buttons2));
+        amiga_joystick2(port1_joystick ? gamepad_to_joystick(buttons2) : 0);
 
         int mouse_dx = 0;
         int mouse_dy = 0;
         uint8_t mouse_buttons = 0;
-        if (buttons & RG_KEY_UP)    mouse_dy -= 1;
-        if (buttons & RG_KEY_DOWN)  mouse_dy += 1;
-        if (buttons & RG_KEY_LEFT)  mouse_dx -= 1;
-        if (buttons & RG_KEY_RIGHT) mouse_dx += 1;
-        if (buttons & RG_KEY_L) mouse_buttons |= 0x01; /* left mouse button */
-        if (buttons & RG_KEY_R) mouse_buttons |= 0x02; /* right mouse button */
+        if (!port1_joystick) {
+            if (buttons & RG_KEY_UP)    mouse_dy -= 1;
+            if (buttons & RG_KEY_DOWN)  mouse_dy += 1;
+            if (buttons & RG_KEY_LEFT)  mouse_dx -= 1;
+            if (buttons & RG_KEY_RIGHT) mouse_dx += 1;
+            if (buttons & RG_KEY_L) mouse_buttons |= 0x01; /* left mouse button */
+            if (buttons & RG_KEY_R) mouse_buttons |= 0x02; /* right mouse button */
+        }
         amiga_mouse(mouse_dx, mouse_dy, mouse_buttons);
 
         const bool display_busy = rg_display_is_busy();

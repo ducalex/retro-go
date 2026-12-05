@@ -19,6 +19,7 @@ uint32_t rg_usb_hid_get_state2(void);
 bool rg_usb_hid_get_key_event(uint8_t *usage, bool *pressed);
 void rg_usb_hid_flush_key_events(void);
 bool rg_usb_hid_keyboard_connected(void);
+bool rg_usb_hid_gamepad_connected(int index);
 uint8_t rg_usb_hid_keyboard_modifiers(void);
 
 // Map a keyboard's arrows/Enter/Escape/emulator keys onto player 1 (default on).

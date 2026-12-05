@@ -44,6 +44,10 @@ The full image with launcher + amiga-go is written to
 
 - Joystick: Retro-Go gamepad -> Amiga joystick (port 2), fire via A/B, second
   fire via X/Y.
+- Second joystick (Martendo32, a second USB gamepad): player 2's joystick on
+  Amiga port 1, fire via A/B, second fire via X/Y. While a second gamepad is
+  connected, port 1 is a joystick and the emulated mouse is unavailable;
+  unplug it to get the mouse back.
 - Mouse: emulated from the gamepad — d-pad directions move the Amiga mouse
   (port 1); L/R shoulders are the left/right mouse buttons. The same d-pad
   directions also feed the Amiga joystick, so joystick and mouse based games

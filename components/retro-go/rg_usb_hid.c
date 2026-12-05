@@ -931,6 +931,13 @@ bool rg_usb_hid_keyboard_connected(void)
     return false;
 }
 
+bool rg_usb_hid_gamepad_connected(int index)
+{
+    if (index < 0 || index >= RG_USB_HID_MAX_GAMEPADS)
+        return false;
+    return s_devices[index].handle && !s_devices[index].is_keyboard;
+}
+
 uint8_t rg_usb_hid_keyboard_modifiers(void)
 {
     return s_keyboard_modifiers;

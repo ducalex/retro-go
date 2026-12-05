@@ -344,7 +344,6 @@ void input_handshake(void);
 bool input_reset_wanted(void);      /* Ctrl-Amiga-Amiga */
 uint16_t input_joy0dat(void);
 uint16_t input_joy1dat(void);
-uint16_t input_joy2dat(void);
 void input_joytest(uint16_t value);
 uint8_t input_fire(void);           /* CIA-A PRA bits 7-6 */
 uint16_t input_pot_low(void);       /* POTGOR bits a button pulls low */
