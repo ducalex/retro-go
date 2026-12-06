@@ -32,6 +32,8 @@
 #define RG_HID_REPORT_MAX 128
 #define RG_HID_REPORT_IDS 256
 #define RG_USB_HID_MAX_GAMEPADS 4
+#define RG_USB_HID_MAX_DEVICES 8
+#define RG_USB_HID_QUEUE_SIZE 16
 
 #define RG_HID_PAGE_GENERIC_DESKTOP 0x01
 #define RG_HID_PAGE_KEYBOARD 0x07
@@ -99,12 +101,15 @@ typedef struct
     rg_hid_field_t fields[RG_HID_MAX_FIELDS];
     int field_count;
     bool has_report_ids;
+    bool opened;
     bool started;
+    bool pending;
     bool is_keyboard;
     uint8_t keyboard_keys[RG_USB_HID_KEY_BYTES];
     uint32_t total_bits;
     uint32_t report_state[RG_HID_REPORT_IDS];
     int debug_reports;
+    bool is_mouse;
 } rg_usb_hid_device_t;
 
 typedef struct
@@ -113,14 +118,22 @@ typedef struct
     bool pressed;
 } rg_usb_hid_key_event_t;
 
-static rg_usb_hid_device_t s_devices[RG_USB_HID_MAX_GAMEPADS];
-static volatile uint32_t s_gamepad_states[RG_USB_HID_MAX_GAMEPADS];
+static rg_usb_hid_device_t s_devices[RG_USB_HID_MAX_DEVICES];
+static volatile uint32_t s_device_states[RG_USB_HID_MAX_DEVICES];
+static volatile int s_gamepad_slots[RG_USB_HID_MAX_GAMEPADS];
+static volatile int s_gamepad_count;
 static volatile uint32_t s_keyboard_gamepad_state;
 static volatile bool s_keyboard_gamepad_enabled = true;
 static volatile uint8_t s_keyboard_modifiers;
 static QueueHandle_t s_hid_queue;
 static QueueHandle_t s_key_queue;
 static bool s_hid_installed;
+
+static portMUX_TYPE s_mouse_mux = portMUX_INITIALIZER_UNLOCKED;
+static int32_t s_mouse_dx;
+static int32_t s_mouse_dy;
+static uint8_t s_mouse_buttons;
+static volatile int s_mouse_count;
 
 static const uint32_t s_button_map[] = RG_USB_GAMEPAD_BUTTON_MAP;
 
@@ -163,7 +176,7 @@ static const uint32_t s_direction_map[8] = {
 
 static int rg_usb_hid_find_device(hid_host_device_handle_t handle)
 {
-    for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+    for (int i = 0; i < RG_USB_HID_MAX_DEVICES; ++i)
         if (s_devices[i].handle == handle)
             return i;
     return -1;
@@ -171,10 +184,33 @@ static int rg_usb_hid_find_device(hid_host_device_handle_t handle)
 
 static int rg_usb_hid_find_free_device(void)
 {
-    for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+    for (int i = 0; i < RG_USB_HID_MAX_DEVICES; ++i)
         if (!s_devices[i].handle)
             return i;
     return -1;
+}
+
+static void rg_usb_hid_register_gamepad(int slot)
+{
+    for (int i = 0; i < s_gamepad_count; ++i)
+        if (s_gamepad_slots[i] == slot)
+            return;
+    if (s_gamepad_count >= RG_USB_HID_MAX_GAMEPADS)
+        return;
+    s_gamepad_slots[s_gamepad_count++] = slot;
+}
+
+static void rg_usb_hid_unregister_gamepad(int slot)
+{
+    for (int i = 0; i < s_gamepad_count; ++i)
+    {
+        if (s_gamepad_slots[i] != slot)
+            continue;
+        for (int j = i; j + 1 < s_gamepad_count; ++j)
+            s_gamepad_slots[j] = s_gamepad_slots[j + 1];
+        s_gamepad_count--;
+        return;
+    }
 }
 
 static void rg_usb_hid_queue_key(uint8_t usage, bool pressed)
@@ -229,23 +265,48 @@ static void rg_usb_hid_reset_report_state(rg_usb_hid_device_t *device)
         return;
     memset(device->report_state, 0, sizeof(device->report_state));
     device->debug_reports = 0;
-    s_gamepad_states[device - s_devices] = 0;
+    int slot = device - s_devices;
+    if (slot >= 0 && slot < RG_USB_HID_MAX_DEVICES)
+        s_device_states[slot] = 0;
     if (device->is_keyboard)
         rg_usb_hid_reset_keyboard_state(device);
+    if (device->is_mouse)
+    {
+        portENTER_CRITICAL(&s_mouse_mux);
+        s_mouse_dx = 0;
+        s_mouse_dy = 0;
+        s_mouse_buttons = 0;
+        portEXIT_CRITICAL(&s_mouse_mux);
+    }
 }
 
 static void rg_usb_hid_release_device(rg_usb_hid_device_t *device)
 {
     if (!device || !device->handle)
         return;
-    hid_host_device_close(device->handle);
-    device->handle = NULL;
-    device->field_count = 0;
-    device->has_report_ids = false;
-    device->started = false;
-    device->total_bits = 0;
-    rg_usb_hid_reset_report_state(device);
-    device->is_keyboard = false;
+
+    int slot = device - s_devices;
+    if (device->started && !device->is_keyboard && !device->is_mouse)
+        rg_usb_hid_unregister_gamepad(slot);
+    if (device->started && device->is_mouse)
+    {
+        portENTER_CRITICAL(&s_mouse_mux);
+        s_mouse_dx = 0;
+        s_mouse_dy = 0;
+        s_mouse_buttons = 0;
+        if (s_mouse_count > 0)
+            s_mouse_count--;
+        portEXIT_CRITICAL(&s_mouse_mux);
+    }
+
+    if (device->opened)
+    {
+        esp_err_t err = hid_host_device_close(device->handle);
+        if (err != ESP_OK)
+            RG_LOGW("rg_usb_hid: close failed: %s", esp_err_to_name(err));
+    }
+
+    memset(device, 0, sizeof(*device));
 }
 
 static int32_t rg_hid_sign_extend(uint32_t value, uint8_t size)
@@ -499,6 +560,11 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
     bool full_report = device->has_report_ids || (report_bits >= device->total_bits);
     uint8_t keyboard_keys[RG_USB_HID_KEY_BYTES] = {0};
     bool keyboard_report = false;
+    int32_t mouse_dx = 0;
+    int32_t mouse_dy = 0;
+    uint8_t mouse_buttons = 0;
+    bool mouse_move = false;
+    bool mouse_buttons_seen = false;
 
     // Each report only updates the fields it actually carries. Some controllers
     // alternate between different (partial) report formats under the same report
@@ -551,7 +617,20 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
 
         if (field->usage_page == RG_HID_PAGE_BUTTON)
         {
-            if (field->usage > 0 && field->usage <= RG_COUNT(s_button_map))
+            if (device->is_mouse)
+            {
+                if (raw != 0)
+                {
+                    if (field->usage == 1)
+                        mouse_buttons |= 0x01; /* left */
+                    else if (field->usage == 2)
+                        mouse_buttons |= 0x02; /* right */
+                    else if (field->usage == 3)
+                        mouse_buttons |= 0x04; /* middle */
+                }
+                mouse_buttons_seen = true;
+            }
+            else if (field->usage > 0 && field->usage <= RG_COUNT(s_button_map))
             {
                 uint32_t key = s_button_map[field->usage - 1];
                 mask |= key;
@@ -561,8 +640,27 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
             continue;
         }
 
-        if (field->usage_page != RG_HID_PAGE_GENERIC_DESKTOP || field->is_relative)
+        if (field->usage_page != RG_HID_PAGE_GENERIC_DESKTOP)
             continue;
+
+        if (field->is_relative)
+        {
+            if (device->is_mouse)
+            {
+                int32_t axis = (field->logical_min < 0) ? rg_hid_sign_extend(raw, field->bit_size) : (int32_t)raw;
+                if (field->usage == RG_HID_USAGE_X)
+                {
+                    mouse_dx += axis;
+                    mouse_move = true;
+                }
+                else if (field->usage == RG_HID_USAGE_Y)
+                {
+                    mouse_dy += axis;
+                    mouse_move = true;
+                }
+            }
+            continue;
+        }
 
         int32_t axis = (field->logical_min < 0) ? rg_hid_sign_extend(raw, field->bit_size) : (int32_t)raw;
 
@@ -622,15 +720,25 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
             : 0;
     }
 
+    if (device->is_mouse && (mouse_move || mouse_buttons_seen))
+    {
+        portENTER_CRITICAL(&s_mouse_mux);
+        s_mouse_dx += mouse_dx;
+        s_mouse_dy += mouse_dy;
+        if (mouse_buttons_seen)
+            s_mouse_buttons = mouse_buttons;
+        portEXIT_CRITICAL(&s_mouse_mux);
+    }
+
     uint32_t state = (device->report_state[report_id] & ~mask) | value;
     device->report_state[report_id] = state;
 
-    uint32_t previous = s_gamepad_states[slot];
+    uint32_t previous = s_device_states[slot];
     uint32_t combined = 0;
     for (int i = 0; i < RG_HID_REPORT_IDS; ++i)
         combined |= device->report_state[i];
-    if (!device->is_keyboard)
-        s_gamepad_states[slot] = combined;
+    if (!device->is_keyboard && !device->is_mouse)
+        s_device_states[slot] = combined;
 
     bool idle_report =
         (length == 2 && data[0] == 0x00 && data[1] == 0x0E) ||
@@ -692,22 +800,34 @@ static void rg_usb_hid_task(void *arg)
 
     while (xQueueReceive(s_hid_queue, &msg, portMAX_DELAY) == pdTRUE)
     {
-        if (msg.device < 0 || msg.device >= RG_USB_HID_MAX_GAMEPADS)
+        if (msg.device < 0 || msg.device >= RG_USB_HID_MAX_DEVICES)
             continue;
 
         rg_usb_hid_device_t *device = &s_devices[msg.device];
         hid_host_device_handle_t handle = device->handle;
         if (!handle || device->started)
+        {
+            device->pending = false;
             continue;
+        }
 
         hid_host_dev_params_t params;
         if (hid_host_device_get_params(handle, &params) != ESP_OK)
         {
+            RG_LOGW("rg_usb_hid: get params failed (slot %d)", msg.device);
+            device->pending = false;
             rg_usb_hid_release_device(device);
             continue;
         }
-        if (params.proto != HID_PROTOCOL_NONE && params.proto != HID_PROTOCOL_KEYBOARD)
+
+        RG_LOGI("rg_usb_hid: slot %d addr=%u iface=%u proto=%u sub=%u",
+                msg.device, params.addr, params.iface_num, params.proto, params.sub_class);
+
+        if (params.proto != HID_PROTOCOL_NONE && params.proto != HID_PROTOCOL_KEYBOARD &&
+            params.proto != HID_PROTOCOL_MOUSE)
         {
+            RG_LOGW("rg_usb_hid: unsupported HID proto %u (slot %d)", params.proto, msg.device);
+            device->pending = false;
             rg_usb_hid_release_device(device);
             continue;
         }
@@ -720,10 +840,12 @@ static void rg_usb_hid_task(void *arg)
         esp_err_t err = hid_host_device_open(handle, &config);
         if (err != ESP_OK)
         {
-            RG_LOGW("rg_usb_hid: open failed: %s", esp_err_to_name(err));
+            RG_LOGW("rg_usb_hid: open failed: %s (slot %d)", esp_err_to_name(err), msg.device);
+            device->pending = false;
             rg_usb_hid_release_device(device);
             continue;
         }
+        device->opened = true;
 
         size_t desc_len = 0;
         uint8_t *desc = hid_host_get_report_descriptor(handle, &desc_len);
@@ -742,20 +864,90 @@ static void rg_usb_hid_task(void *arg)
         }
         if (fields <= 0)
         {
-            RG_LOGW("rg_usb_hid: no usable report fields");
-            rg_usb_hid_release_device(device);
-            continue;
+            // Some mice/keyboards behind hubs behave poorly in report-protocol mode
+            // or expose odd descriptors. Fall back to boot protocol for mouse/keyboard.
+            if (params.proto == HID_PROTOCOL_MOUSE || params.proto == HID_PROTOCOL_KEYBOARD)
+            {
+                RG_LOGW("rg_usb_hid: no usable descriptor, trying boot protocol (slot %d proto=%u)",
+                        msg.device, params.proto);
+                esp_err_t e1 = hid_class_request_set_protocol(handle,
+                    params.proto == HID_PROTOCOL_KEYBOARD ? HID_REPORT_PROTOCOL_BOOT
+                                                          : HID_REPORT_PROTOCOL_BOOT);
+                esp_err_t e2 = hid_class_request_set_idle(handle, 0, 0);
+                if (e1 != ESP_OK)
+                    RG_LOGW("rg_usb_hid: set_protocol failed: %s", esp_err_to_name(e1));
+                if (e2 != ESP_OK)
+                    RG_LOGW("rg_usb_hid: set_idle failed: %s", esp_err_to_name(e2));
+
+                // Synthesize a minimal report layout so we can parse boot reports.
+                device->field_count = 0;
+                device->has_report_ids = false;
+                device->total_bits = 0;
+                if (params.proto == HID_PROTOCOL_MOUSE)
+                {
+                    // Boot mouse: buttons (byte0 bits0-2), X (byte1), Y (byte2), relative.
+                    rg_hid_global_t g = {.usage_page = RG_HID_PAGE_BUTTON, .logical_min = 0, .logical_max = 1, .report_size = 1, .report_count = 1, .report_id = 0};
+                    uint32_t u = ((uint32_t)RG_HID_PAGE_BUTTON << 16) | 1;
+                    rg_hid_add_field(device, &g, 0x02, 0, 0, 8 * 3, u); // button 1 (Data,Var,Abs)
+                    u = ((uint32_t)RG_HID_PAGE_BUTTON << 16) | 2;
+                    rg_hid_add_field(device, &g, 0x02, 1, 0, 8 * 3, u); // button 2
+                    u = ((uint32_t)RG_HID_PAGE_BUTTON << 16) | 3;
+                    rg_hid_add_field(device, &g, 0x02, 2, 0, 8 * 3, u); // button 3
+                    rg_hid_global_t gx = {.usage_page = RG_HID_PAGE_GENERIC_DESKTOP, .logical_min = -127, .logical_max = 127, .report_size = 8, .report_count = 1, .report_id = 0};
+                    rg_hid_add_field(device, &gx, 0x06, 8, 0, 8 * 3, ((uint32_t)RG_HID_PAGE_GENERIC_DESKTOP << 16) | RG_HID_USAGE_X); // Data,Var,Rel
+                    rg_hid_add_field(device, &gx, 0x06, 16, 0, 8 * 3, ((uint32_t)RG_HID_PAGE_GENERIC_DESKTOP << 16) | RG_HID_USAGE_Y); // Data,Var,Rel
+                    device->total_bits = 24;
+                    device->is_mouse = true;
+                    device->is_keyboard = false;
+                    fields = device->field_count;
+                }
+                else if (params.proto == HID_PROTOCOL_KEYBOARD)
+                {
+                    // Boot keyboard: [mod][res][k1..k6] = 8 bytes
+                    rg_hid_global_t gm = {.usage_page = RG_HID_PAGE_KEYBOARD, .logical_min = 0, .logical_max = 1, .report_size = 1, .report_count = 1, .report_id = 0};
+                    for (int i = 0; i < 8; ++i)
+                        rg_hid_add_field(device, &gm, 0, (uint32_t)i, 0, 64, ((uint32_t)RG_HID_PAGE_KEYBOARD << 16) | (0xE0 + i));
+                    rg_hid_global_t gk = {.usage_page = RG_HID_PAGE_KEYBOARD, .logical_min = 0, .logical_max = 255, .report_size = 8, .report_count = 1, .report_id = 0};
+                    for (int i = 0; i < 6; ++i)
+                        rg_hid_add_field(device, &gk, 0, 16 + (uint32_t)i * 8, 0, 64, ((uint32_t)RG_HID_PAGE_KEYBOARD << 16) | 0);
+                    device->total_bits = 64;
+                    device->is_keyboard = true;
+                    device->is_mouse = false;
+                    fields = device->field_count;
+                }
+            }
+
+            if (fields <= 0)
+            {
+                RG_LOGW("rg_usb_hid: no usable report fields (slot %d)", msg.device);
+                device->pending = false;
+                rg_usb_hid_release_device(device);
+                continue;
+            }
         }
 
         device->is_keyboard = false;
+        device->is_mouse = false;
+        bool relative_xy = false;
+        bool has_gamepad_controls = false;
         for (int i = 0; i < device->field_count; ++i)
         {
-            if (device->fields[i].usage_page == RG_HID_PAGE_KEYBOARD)
-            {
+            const rg_hid_field_t *field = &device->fields[i];
+            if (field->usage_page == RG_HID_PAGE_KEYBOARD)
                 device->is_keyboard = true;
-                break;
-            }
+            else if (field->usage_page == RG_HID_PAGE_GENERIC_DESKTOP && field->is_relative &&
+                     (field->usage == RG_HID_USAGE_X || field->usage == RG_HID_USAGE_Y))
+                relative_xy = true;
+            if (field->usage_page == RG_HID_PAGE_BUTTON)
+                has_gamepad_controls = true;
+            else if (field->usage_page == RG_HID_PAGE_GENERIC_DESKTOP &&
+                     (field->usage == RG_HID_USAGE_X || field->usage == RG_HID_USAGE_Y ||
+                      field->usage == RG_HID_USAGE_HAT))
+                has_gamepad_controls = true;
         }
+        if (!device->is_keyboard && (params.proto == HID_PROTOCOL_MOUSE || relative_xy))
+            device->is_mouse = true;
+        const bool is_gamepad = !device->is_keyboard && !device->is_mouse && has_gamepad_controls;
 
         for (int i = 0; i < device->field_count; ++i)
         {
@@ -772,20 +964,32 @@ static void rg_usb_hid_task(void *arg)
                     field->is_constant, field->is_relative);
         }
 
+        if (device->is_mouse)
+        {
+            portENTER_CRITICAL(&s_mouse_mux);
+            s_mouse_count++;
+            portEXIT_CRITICAL(&s_mouse_mux);
+        }
+        else if (is_gamepad)
+        {
+            rg_usb_hid_register_gamepad(msg.device);
+        }
+
         rg_usb_hid_reset_report_state(device);
         device->started = true;
+        device->pending = false;
 
         err = hid_host_device_start(handle);
         if (err != ESP_OK)
         {
-            RG_LOGW("rg_usb_hid: start failed: %s", esp_err_to_name(err));
+            RG_LOGW("rg_usb_hid: start failed: %s (slot %d)", esp_err_to_name(err), msg.device);
             rg_usb_hid_release_device(device);
             continue;
         }
 
-        RG_LOGI("rg_usb_hid: %s %d connected (iface %u, %d fields)",
-                device->is_keyboard ? "keyboard" : "gamepad",
-                msg.device, params.iface_num, fields);
+        RG_LOGI("rg_usb_hid: %s %d connected (addr=%u iface=%u proto=%u, %d fields)",
+                device->is_keyboard ? "keyboard" : device->is_mouse ? "mouse" : is_gamepad ? "gamepad" : "device",
+                msg.device, params.addr, params.iface_num, params.proto, fields);
     }
 }
 
@@ -804,22 +1008,29 @@ static void rg_usb_hid_device_cb(hid_host_device_handle_t handle,
         slot = rg_usb_hid_find_free_device();
         if (slot < 0)
         {
-            RG_LOGW("rg_usb_hid: no free gamepad slot");
+            RG_LOGW("rg_usb_hid: no free device slot (max %d)", RG_USB_HID_MAX_DEVICES);
             return;
         }
         rg_usb_hid_device_t *device = &s_devices[slot];
+        memset(device, 0, sizeof(*device));
         device->handle = handle;
-        device->field_count = 0;
-        device->has_report_ids = false;
-        device->started = false;
-        device->is_keyboard = false;
-        device->total_bits = 0;
-        rg_usb_hid_reset_report_state(device);
     }
 
+    rg_usb_hid_device_t *device = &s_devices[slot];
+    if (device->started || device->pending)
+        return;
+
+    device->pending = true;
     rg_usb_hid_msg_t msg = {.device = slot};
     if (xQueueSend(s_hid_queue, &msg, 0) != pdTRUE)
-        RG_LOGW("rg_usb_hid: queue full");
+    {
+        device->pending = false;
+        RG_LOGW("rg_usb_hid: queue full, dropping device %d", slot);
+    }
+    else
+    {
+        RG_LOGI("rg_usb_hid: queued HID interface (slot %d)", slot);
+    }
 }
 
 esp_err_t rg_usb_hid_init(void)
@@ -829,7 +1040,7 @@ esp_err_t rg_usb_hid_init(void)
 
     if (!s_hid_queue)
     {
-        s_hid_queue = xQueueCreate(4, sizeof(rg_usb_hid_msg_t));
+        s_hid_queue = xQueueCreate(RG_USB_HID_QUEUE_SIZE, sizeof(rg_usb_hid_msg_t));
         if (!s_hid_queue)
             return ESP_ERR_NO_MEM;
     }
@@ -874,7 +1085,7 @@ esp_err_t rg_usb_hid_init(void)
 
 void rg_usb_hid_deinit(void)
 {
-    for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+    for (int i = 0; i < RG_USB_HID_MAX_DEVICES; ++i)
         rg_usb_hid_release_device(&s_devices[i]);
 
     if (s_hid_installed)
@@ -892,16 +1103,33 @@ void rg_usb_hid_deinit(void)
     }
     s_keyboard_gamepad_state = 0;
     s_keyboard_modifiers = 0;
+    s_gamepad_count = 0;
+    portENTER_CRITICAL(&s_mouse_mux);
+    s_mouse_dx = 0;
+    s_mouse_dy = 0;
+    s_mouse_buttons = 0;
+    s_mouse_count = 0;
+    portEXIT_CRITICAL(&s_mouse_mux);
+}
+
+static uint32_t rg_usb_hid_gamepad_state(int index)
+{
+    if (index < 0 || index >= s_gamepad_count)
+        return 0;
+    int slot = s_gamepad_slots[index];
+    if (slot < 0 || slot >= RG_USB_HID_MAX_DEVICES)
+        return 0;
+    return s_device_states[slot];
 }
 
 uint32_t rg_usb_hid_get_state(void)
 {
-    return s_gamepad_states[0] | s_keyboard_gamepad_state;
+    return rg_usb_hid_gamepad_state(0) | s_keyboard_gamepad_state;
 }
 
 uint32_t rg_usb_hid_get_state2(void)
 {
-    return s_gamepad_states[1];
+    return rg_usb_hid_gamepad_state(1);
 }
 
 bool rg_usb_hid_get_key_event(uint8_t *usage, bool *pressed)
@@ -925,7 +1153,7 @@ void rg_usb_hid_flush_key_events(void)
 
 bool rg_usb_hid_keyboard_connected(void)
 {
-    for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+    for (int i = 0; i < RG_USB_HID_MAX_DEVICES; ++i)
         if (s_devices[i].handle && s_devices[i].is_keyboard)
             return true;
     return false;
@@ -933,9 +1161,23 @@ bool rg_usb_hid_keyboard_connected(void)
 
 bool rg_usb_hid_gamepad_connected(int index)
 {
-    if (index < 0 || index >= RG_USB_HID_MAX_GAMEPADS)
-        return false;
-    return s_devices[index].handle && !s_devices[index].is_keyboard;
+    return index >= 0 && index < s_gamepad_count;
+}
+
+bool rg_usb_hid_read_mouse(int *dx, int *dy, uint8_t *buttons)
+{
+    bool connected = s_mouse_count > 0;
+    portENTER_CRITICAL(&s_mouse_mux);
+    if (dx)
+        *dx = (int)s_mouse_dx;
+    if (dy)
+        *dy = (int)s_mouse_dy;
+    if (buttons)
+        *buttons = s_mouse_buttons;
+    s_mouse_dx = 0;
+    s_mouse_dy = 0;
+    portEXIT_CRITICAL(&s_mouse_mux);
+    return connected;
 }
 
 uint8_t rg_usb_hid_keyboard_modifiers(void)
@@ -950,7 +1192,7 @@ void rg_usb_hid_set_keyboard_gamepad(bool enabled)
     uint32_t state = 0;
     if (enabled)
     {
-        for (int i = 0; i < RG_USB_HID_MAX_GAMEPADS; ++i)
+        for (int i = 0; i < RG_USB_HID_MAX_DEVICES; ++i)
             if (s_devices[i].handle && s_devices[i].is_keyboard)
                 state |= rg_usb_hid_keyboard_gamepad_state(s_devices[i].keyboard_keys);
     }
