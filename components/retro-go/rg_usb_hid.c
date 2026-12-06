@@ -309,12 +309,13 @@ static void rg_usb_hid_release_device(rg_usb_hid_device_t *device)
     memset(device, 0, sizeof(*device));
 }
 
-static int32_t rg_hid_sign_extend(uint32_t value, uint8_t size)
+static int32_t rg_hid_sign_extend(uint32_t value, uint8_t bits)
 {
-    if (size == 0)
-        return 0;
-    if (size < 4 && (value & (1u << (size * 8 - 1))))
-        return (int32_t)(value | (~0u << (size * 8)));
+    if (bits == 0 || bits >= 32)
+        return (int32_t)value;
+    uint32_t sign = 1u << (bits - 1);
+    if (value & sign)
+        value |= ~sign + 1u;
     return (int32_t)value;
 }
 
@@ -431,7 +432,7 @@ static int rg_usb_hid_parse_descriptor(rg_usb_hid_device_t *device, const uint8_
         uint32_t value = 0;
         for (uint8_t i = 0; i < size; ++i)
             value |= (uint32_t)desc[pos + i] << (i * 8);
-        int32_t signed_value = rg_hid_sign_extend(value, size);
+        int32_t signed_value = rg_hid_sign_extend(value, (uint8_t)(size * 8));
         pos += size;
 
         if (type == 0)
@@ -647,7 +648,9 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
         {
             if (device->is_mouse)
             {
-                int32_t axis = (field->logical_min < 0) ? rg_hid_sign_extend(raw, field->bit_size) : (int32_t)raw;
+                // Relative axes are signed deltas even when the descriptor uses
+                // an unsigned logical range (e.g. 0..255 for 8-bit two's complement).
+                int32_t axis = rg_hid_sign_extend(raw, field->bit_size);
                 if (field->usage == RG_HID_USAGE_X)
                 {
                     mouse_dx += axis;
