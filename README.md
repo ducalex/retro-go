@@ -34,7 +34,7 @@ optimized to reduce their cpu, memory, and flash needs without reducing compatib
 - Cover art and save state previews
 - Multiple save slots per game
 - Wifi file manager
-- USB HID gamepad and keyboard support (on USB OTG host devices; Martendo32 supports two USB joysticks/gamepads via a USB hub). Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard.
+- USB HID gamepad, mouse and keyboard support (on USB OTG host devices; Martendo32 supports two USB joysticks/gamepads via a USB hub). Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard, and maps a USB mouse to the Amiga mouse.
 - And more!
 
 ### Screenshots
@@ -76,6 +76,14 @@ You can add missing cover art by creating a PNG image (160x168, 8bit). Two namin
 
 _Note: CRC32-based, which is what is used in the pre-made pack, is much slower than name-based! This type is useful because filenames vary greatly despite having identical CRCs, but if you generate your own art I suggest you use filename-based format and delete all CRC-based art from your SD Card to improve responsiveness._
 
+
+## USB Host port
+On supported devices (e.g. Martendo32), the USB OTG port can be used as a USB host.
+
+- **Input:** USB HID gamepads/joysticks (two can be used via a USB hub), mouse, and keyboard. Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard and maps a USB mouse to the Amiga mouse.
+- **Storage:** USB Mass Storage (FAT32) is mounted at `/usb0` (used by the MP3 Player; the file picker/playlist can browse mounted USB drives when available).
+- **Speed/compatibility:** On ESP32-P4 targets the host port is configured for Full-Speed/Low-Speed USB (12/1.5 Mbps, FS/LS-only mode). Use USB devices that work reliably at Full-Speed. Some devices may fail to enumerate; a simple Full-Speed USB hub/isolator can help with problematic devices.
+- **Mouse speed (Linux):** check with `lsusb -t` (`1.5M` = Low-Speed, `12M` = Full-Speed, `480M` = High-Speed). Low-Speed mice may not enumerate reliably behind some USB hubs on ESP32-P4; plug the mouse directly or use a Full-Speed mouse.
 
 ## BIOS files
 Some emulators support loading a BIOS. The files should be placed as follows:
