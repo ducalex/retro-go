@@ -1,3 +1,12 @@
+# Retro-Go 1.62 (2026-12-07)
+- New device release: Martendo32 Black Edition (ESP32-P4, target MARTENDO32-IPS-HDMI)
+- Built-in apps: launcher, retro-core, mp3-player, snes9x, amiga-go, quake2-go, mk64-go, gwenesis, opentyrian, prboom-go, duke3d-go, gbsp
+- Memory: ESP32-P4 with PSRAM (cache/PSRAM DMA capable); OTA app slots sized for the Black Edition layout
+- USB: ESP32-P4 DWC OTG host port; full-speed (12 Mbps) gamepad + mouse behind a hub now enumerate and run through the FS/LS-only forced root port (tracked usb_dwc_hal_init wrapper); low-speed (1.5 Mbps) mouse behind a hub is not supported (no transaction translator in the USB host hub driver)
+- Video: IPS LCD panel driven over SPI (RGB) with HDMI output
+- Bluetooth: not supported (ESP32-P4 has no Bluetooth radio)
+
+
 # Retro-Go 1.xx (2026-??-??)
 - GEN/MD: Improved performance
 - SNES: Improved performance
