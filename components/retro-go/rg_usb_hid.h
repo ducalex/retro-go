@@ -22,6 +22,11 @@ bool rg_usb_hid_keyboard_connected(void);
 bool rg_usb_hid_gamepad_connected(int index);
 uint8_t rg_usb_hid_keyboard_modifiers(void);
 
+// Mouse state. read_mouse() returns whether a mouse is connected and consumes
+// the movement accumulated since the previous call; buttons stay current.
+// Button bits: 0 = left, 1 = right, 2 = middle.
+bool rg_usb_hid_read_mouse(int *dx, int *dy, uint8_t *buttons);
+
 // Map a keyboard's arrows/Enter/Escape/emulator keys onto player 1 (default on).
 // Applications that use the keyboard as a keyboard (e.g. amiga-go) disable it.
 void rg_usb_hid_set_keyboard_gamepad(bool enabled);

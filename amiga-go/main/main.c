@@ -742,13 +742,23 @@ void app_main(void)
         int mouse_dx = 0;
         int mouse_dy = 0;
         uint8_t mouse_buttons = 0;
-        if (!port1_joystick) {
+        bool usb_mouse = false;
+#if defined(RG_INPUT_USB_GAMEPAD)
+        /* Always drain the mouse so movement made while port 1 is a joystick
+         * does not make the pointer jump when it is unplugged. */
+        usb_mouse = rg_usb_hid_read_mouse(&mouse_dx, &mouse_dy, &mouse_buttons);
+#endif
+        if (port1_joystick) {
+            mouse_dx = 0;
+            mouse_dy = 0;
+            mouse_buttons = 0;
+        } else if (!usb_mouse) {
             if (buttons & RG_KEY_UP)    mouse_dy -= 1;
             if (buttons & RG_KEY_DOWN)  mouse_dy += 1;
             if (buttons & RG_KEY_LEFT)  mouse_dx -= 1;
             if (buttons & RG_KEY_RIGHT) mouse_dx += 1;
-            if (buttons & RG_KEY_L) mouse_buttons |= 0x01; /* left mouse button */
-            if (buttons & RG_KEY_R) mouse_buttons |= 0x02; /* right mouse button */
+            if (buttons & RG_KEY_L)     mouse_buttons |= 0x01; /* left mouse button */
+            if (buttons & RG_KEY_R)     mouse_buttons |= 0x02; /* right mouse button */
         }
         amiga_mouse(mouse_dx, mouse_dy, mouse_buttons);
 
