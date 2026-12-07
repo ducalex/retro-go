@@ -715,6 +715,7 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "hal/usb_wrap_ll.h"
 #include "hal/usb_dwc_ll.h"
+#include "hal/usb_dwc_hal.h"
 #include "soc/usb_wrap_struct.h"
 
 esp_err_t __real_hcd_port_init(int port_number, const void *port_config, void **port_hdl);
@@ -724,6 +725,25 @@ esp_err_t __wrap_hcd_port_init(int port_number, const void *port_config, void **
     if (err == ESP_OK && port_number == 0)
         usb_dwc_ll_hcfg_set_fsls_supp_only(USB_DWC_LL_GET_HW(port_number));
     return err;
+}
+
+/* Deterministic FS/LS-only setup for the ESP32-P4 DWC host. IDF's hub driver has
+ * no transaction translator (TT), so an HS root port drops FS/LS devices behind a
+ * hub ("transaction translator (TT) is not supported"). Setting the HCFG FSLS bits
+ * right after HAL init (before the port is enabled/reset) makes the root port
+ * FS/LS-only, which is what lets FS mice and gamepads work through a hub.
+ * This is tracked code (enabled by -Wl,--wrap=usb_dwc_hal_init) rather than a
+ * patched managed component, so it survives a clean/fresh component fetch. */
+void __real_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id);
+void __wrap_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id)
+{
+    __real_usb_dwc_hal_init(hal, port_id);
+    if (hal && hal->dev)
+    {
+        usb_dwc_ll_hcfg_set_fsls_supp_only(hal->dev);
+        usb_dwc_ll_hcfg_set_fsls_phy_clock(hal->dev);
+        usb_dwc_ll_hfir_set_frame_interval(hal->dev);
+    }
 }
 #endif
 
@@ -789,6 +809,8 @@ static void rg_usb_msc_event_cb(const msc_host_event_t *event, void *arg)
 
 static void rg_usb_host_task(void *arg)
 {
+    // FS/LS-only is forced in __wrap_usb_dwc_hal_init() above, not via
+    // usb_host_config_t.fsls_only, so the fix does not depend on a patched USB component.
     usb_host_config_t host_config = {
         .intr_flags = ESP_INTR_FLAG_LEVEL1,
     };

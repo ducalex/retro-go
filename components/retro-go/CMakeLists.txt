@@ -17,6 +17,7 @@ register_component()
 
 if(IDF_TARGET STREQUAL "esp32p4")
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=hcd_port_init")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_dwc_hal_init")
 endif()
 
 # Small size is preferred because of the small cache and most things here aren't performance sensitive!
