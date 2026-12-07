@@ -2,6 +2,10 @@
 
 #include <frodo/frodo.h>
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+#include <rg_usb_hid.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -275,6 +279,50 @@ bool deliver_virtual_key(uint8_t character)
     return true;
 }
 
+#if defined(RG_INPUT_USB_GAMEPAD)
+static uint8_t hid_usage_to_frodo(uint8_t usage, bool shifted)
+{
+    uint8_t character = 0xFF;
+
+    // HID keyboard letter usages are 0x04..0x1D (a..z). The C64 keyboard takes
+    // lowercase keys and applies its own shift handling.
+    if (usage >= 0x04 && usage <= 0x1D) {
+        character = static_cast<uint8_t>('a' + (usage - 0x04));
+        if (shifted) {
+            character = static_cast<uint8_t>(character - 'a' + 'A');
+        }
+        return character;
+    }
+
+    switch (usage) {
+        case 0x2C: character = (uint8_t)' '; break;   // Space
+        case 0x2E: character = (uint8_t)','; break;   // ,
+        case 0x2F: character = (uint8_t)'.'; break;   // .
+        case 0x2D: character = (uint8_t)'-'; break;
+        case 0x2B: character = (uint8_t)'\t'; break; // Tab
+        case 0x2A: character = (uint8_t)'\b'; break; // Backspace
+        case 0x28: character = (uint8_t)'\r'; break; // Return
+        case 0x29: character = (uint8_t)'\x1B'; break; // Escape
+        default: break;
+    }
+    return character;
+}
+
+static void poll_usb_keyboard()
+{
+    uint8_t usage = 0;
+    bool pressed = false;
+    while (rg_usb_hid_get_key_event(&usage, &pressed)) {
+        if (!pressed) continue;
+        const bool shifted = (rg_usb_hid_keyboard_modifiers() & (1u << 1)) != 0; // LShift = HID 0xE1 -> modifier bit 1
+        const uint8_t character = hid_usage_to_frodo(usage, shifted);
+        if (character != 0xFF) {
+            deliver_virtual_key(character);
+        }
+    }
+}
+#endif
+
 int virtual_keyboard_input(int &cursor)
 {
     const int count = static_cast<int>(C64_KEYBOARD_LAYOUT.columns *
@@ -495,6 +543,8 @@ extern "C" void app_main(void)
             }
             continue;
         }
+        poll_usb_keyboard();
+
         const frodo_input_t input = read_input();
         // Do not start drawing a frame if the previous asynchronous SPI
         // transfer still owns the output surface. Retest every emulated frame
