@@ -45,6 +45,7 @@ int joystick_port = 2;
 bool output_palette_initialized = false;
 uint16_t pending_keyboard_mask = 0;
 unsigned pending_keyboard_mask_frames = 0;
+uint8_t usb_keyboard_joystick_mask = 0;
 
 std::string lowercase_extension(const std::string &path)
 {
@@ -234,6 +235,7 @@ frodo_input_t read_input()
     if (buttons & RG_KEY_LEFT)  joystick |= FRODO_JOY_LEFT;
     if (buttons & RG_KEY_RIGHT) joystick |= FRODO_JOY_RIGHT;
     if (!keyboard_chord && (buttons & (RG_KEY_A | RG_KEY_B))) joystick |= FRODO_JOY_FIRE;
+    joystick |= usb_keyboard_joystick_mask;
     if (joystick_port == 1) input.joystick_port_1 = joystick;
     else input.joystick_port_2 = joystick;
 
@@ -282,30 +284,45 @@ bool deliver_virtual_key(uint8_t character)
 #if defined(RG_INPUT_USB_GAMEPAD)
 static uint8_t hid_usage_to_frodo(uint8_t usage, bool shifted)
 {
-    uint8_t character = 0xFF;
-
     // HID keyboard letter usages are 0x04..0x1D (a..z). The C64 keyboard takes
     // lowercase keys and applies its own shift handling.
     if (usage >= 0x04 && usage <= 0x1D) {
-        character = static_cast<uint8_t>('a' + (usage - 0x04));
+        uint8_t character = static_cast<uint8_t>('a' + (usage - 0x04));
         if (shifted) {
             character = static_cast<uint8_t>(character - 'a' + 'A');
         }
         return character;
     }
 
+    // HID keyboard number usages are 0x1E..0x27 (1..9,0).
+    if (usage >= 0x1E && usage <= 0x27) {
+        static const char digits[] = {'1','2','3','4','5','6','7','8','9','0'};
+        static const char shifted_digits[] = {'!','@','#','$','%','^','&','*','(',')'};
+        return static_cast<uint8_t>(shifted ? shifted_digits[usage - 0x1E] : digits[usage - 0x1E]);
+    }
+
     switch (usage) {
-        case 0x2C: character = (uint8_t)' '; break;   // Space
-        case 0x2E: character = (uint8_t)','; break;   // ,
-        case 0x2F: character = (uint8_t)'.'; break;   // .
-        case 0x2D: character = (uint8_t)'-'; break;
-        case 0x2B: character = (uint8_t)'\t'; break; // Tab
-        case 0x2A: character = (uint8_t)'\b'; break; // Backspace
-        case 0x28: character = (uint8_t)'\r'; break; // Return
-        case 0x29: character = (uint8_t)'\x1B'; break; // Escape
+        case 0x28: return (uint8_t)'\r'; // Return
+        case 0x58: return (uint8_t)'\r'; // Keypad Enter
+        case 0x29: return (uint8_t)'\x1B'; // Escape -> RUN/STOP
+        case 0x48: return (uint8_t)'\x1B'; // Pause/Break -> RUN/STOP
+        case 0x2A: return (uint8_t)'\b'; // Backspace
+        case 0x2B: return (uint8_t)'\t'; // Tab
+        case 0x2C: return (uint8_t)' ';  // Space
+        case 0x2D: return static_cast<uint8_t>(shifted ? '_' : '-');
+        case 0x2E: return static_cast<uint8_t>(shifted ? '+' : '=');
+        case 0x2F: return static_cast<uint8_t>(shifted ? '{' : '[');
+        case 0x30: return static_cast<uint8_t>(shifted ? '}' : ']');
+        case 0x31: return static_cast<uint8_t>(shifted ? '|' : '\\');
+        case 0x33: return static_cast<uint8_t>(shifted ? ':' : ';');
+        case 0x34: return static_cast<uint8_t>(shifted ? '"' : '\'');
+        case 0x35: return static_cast<uint8_t>(shifted ? '~' : '`');
+        case 0x36: return static_cast<uint8_t>(shifted ? '<' : ',');
+        case 0x37: return static_cast<uint8_t>(shifted ? '>' : '.');
+        case 0x38: return static_cast<uint8_t>(shifted ? '?' : '/');
         default: break;
     }
-    return character;
+    return 0xFF;
 }
 
 static void poll_usb_keyboard()
@@ -313,8 +330,25 @@ static void poll_usb_keyboard()
     uint8_t usage = 0;
     bool pressed = false;
     while (rg_usb_hid_get_key_event(&usage, &pressed)) {
+        // Map arrow keys and Ctrl to joystick for games (held state).
+        uint8_t joy_bit = 0;
+        switch (usage) {
+            case 0x4F: joy_bit = FRODO_JOY_RIGHT; break;
+            case 0x50: joy_bit = FRODO_JOY_LEFT;  break;
+            case 0x51: joy_bit = FRODO_JOY_DOWN;  break;
+            case 0x52: joy_bit = FRODO_JOY_UP;    break;
+            case 0xE0: case 0xE4: joy_bit = FRODO_JOY_FIRE; break; // LCtrl/RCtrl
+            default: break;
+        }
+        if (joy_bit) {
+            if (pressed) usb_keyboard_joystick_mask |= joy_bit;
+            else usb_keyboard_joystick_mask &= static_cast<uint8_t>(~joy_bit);
+            continue;
+        }
+
         if (!pressed) continue;
-        const bool shifted = (rg_usb_hid_keyboard_modifiers() & (1u << 1)) != 0; // LShift = HID 0xE1 -> modifier bit 1
+        const uint8_t modifiers = rg_usb_hid_keyboard_modifiers();
+        const bool shifted = (modifiers & ((1u << 1) | (1u << 5))) != 0; // LShift or RShift
         const uint8_t character = hid_usage_to_frodo(usage, shifted);
         if (character != 0xFF) {
             deliver_virtual_key(character);
@@ -425,6 +459,9 @@ void event_handler(int event, void *)
         rg_display_submit(output, 0);
     } else if (event == RG_EVENT_SHUTDOWN) {
         rg_audio_set_mute(true);
+#if defined(RG_INPUT_USB_GAMEPAD)
+        rg_usb_hid_set_keyboard_gamepad(true);
+#endif
         while (rg_display_is_busy()) rg_task_yield();
         rg_surface_free(output);
         output = nullptr;
@@ -464,6 +501,11 @@ extern "C" void app_main(void)
     };
 
     app = rg_system_init(&system_config);
+#if defined(RG_INPUT_USB_GAMEPAD)
+    // C64 uses raw keyboard events (poll_usb_keyboard) for typing; disable the
+    // generic HID keyboard->gamepad mapping to avoid double/garbled input.
+    rg_usb_hid_set_keyboard_gamepad(false);
+#endif
     // Retro-Go defaults applications to frameskip 1. Frodo Lite has enough
     // headroom on faster targets, so begin at full rendering and let the
     // system monitor raise frameskip only if emulation actually falls behind.
@@ -535,15 +577,23 @@ extern "C" void app_main(void)
 
         if (buttons & (RG_KEY_MENU | RG_KEY_OPTION)) {
             rg_audio_set_mute(true);
+#if defined(RG_INPUT_USB_GAMEPAD)
+            rg_usb_hid_set_keyboard_gamepad(true);
+#endif
             if (buttons & RG_KEY_MENU) rg_gui_game_menu();
             else rg_gui_options_menu();
+#if defined(RG_INPUT_USB_GAMEPAD)
+            rg_usb_hid_set_keyboard_gamepad(false);
+#endif
             rg_audio_set_mute(false);
             while (rg_input_read_gamepad() & (RG_KEY_MENU | RG_KEY_OPTION)) {
                 rg_task_delay(20);
             }
             continue;
         }
+#if defined(RG_INPUT_USB_GAMEPAD)
         poll_usb_keyboard();
+#endif
 
         const frodo_input_t input = read_input();
         // Do not start drawing a frame if the previous asynchronous SPI

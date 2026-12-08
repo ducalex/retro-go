@@ -62,6 +62,23 @@ The key chords take priority over joystick fire, preventing the accompanying
 button from also reaching the game. Short START sends F1 only when START is
 released, so opening the virtual keyboard does not accidentally press F1.
 
+### USB keyboard
+
+When a USB keyboard is connected, Frodo uses raw key events (Retro-Go's
+keyboard→gamepad mapping is disabled while C64 is running so keys are not
+double-mapped).
+
+| USB key | C64 action |
+|---|---|
+| Letters / digits / punctuation | Typed C64 character (Shift supported) |
+| Enter / Keypad Enter | Return |
+| Space | Space |
+| Backspace | DEL/INST |
+| Esc / Pause/Break | RUN/STOP |
+| Tab | CTRL |
+| Arrow keys | Joystick directions (active joystick port) |
+| Left/Right Ctrl | Joystick fire (active joystick port) |
+
 ## Virtual keyboard
 
 Hold START until the keyboard appears. Move with the D-pad, press A to type the

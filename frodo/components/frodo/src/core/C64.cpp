@@ -118,9 +118,7 @@ void press_matrix_key(MOS6526_1 *cia, unsigned row, unsigned bit)
 bool character_matrix_key(uint8_t character, unsigned &row, unsigned &bit,
                           bool &shifted)
 {
-    shifted = character >= 'A' && character <= 'Z';
-    if (shifted) character = static_cast<uint8_t>(character - 'A' + 'a');
-
+    // C64 keyboard matrix codes (row*8 + bit), derived from the standard key table.
     static constexpr uint8_t letter_keys[26] = {
         0x0a, 0x1c, 0x14, 0x12, 0x0e, 0x15, 0x1a, 0x1d, 0x21,
         0x22, 0x25, 0x2a, 0x24, 0x27, 0x26, 0x29, 0x3e, 0x11,
@@ -130,20 +128,60 @@ bool character_matrix_key(uint8_t character, unsigned &row, unsigned &bit,
         0x23, 0x38, 0x3b, 0x08, 0x0b, 0x10, 0x13, 0x18, 0x1b, 0x20,
     };
 
+    shifted = false;
     uint8_t key = 0;
-    if (character >= 'a' && character <= 'z') {
+    bool found = false;
+
+    if (character >= 'A' && character <= 'Z') {
+        key = letter_keys[character - 'A'];
+        shifted = true;
+        found = true;
+    } else if (character >= 'a' && character <= 'z') {
         key = letter_keys[character - 'a'];
+        found = true;
     } else if (character >= '0' && character <= '9') {
         key = digit_keys[character - '0'];
+        found = true;
     } else {
         switch (character) {
-            case ' ': key = 0x3c; break;
-            case ',': key = 0x2f; break;
-            case '.': key = 0x2c; break;
-            case '?': key = 0x37; shifted = true; break;
-            default: return false;
+            case ' ': key = 0x3c; found = true; break;
+            case '\r':
+            case '\n': key = 0x01; found = true; break; // Return
+            case '\b': key = 0x00; found = true; break; // DEL/INST
+            case '\x1b': key = 0x3f; found = true; break; // RUN/STOP
+            case '\t': key = 0x3a; found = true; break; // CTRL (useful modifier)
+
+            case '!': key = 0x38; shifted = true; found = true; break;
+            case '"': key = 0x3b; shifted = true; found = true; break;
+            case '#': key = 0x08; shifted = true; found = true; break;
+            case '$': key = 0x0b; shifted = true; found = true; break;
+            case '%': key = 0x10; shifted = true; found = true; break;
+            case '&': key = 0x13; shifted = true; found = true; break;
+            case '\'': key = 0x18; shifted = true; found = true; break;
+            case '(': key = 0x1b; shifted = true; found = true; break;
+            case ')': key = 0x20; shifted = true; found = true; break;
+
+            case '+': key = 0x28; found = true; break;
+            case '-': key = 0x2b; found = true; break;
+            case '=': key = 0x35; found = true; break;
+            case ':': key = 0x2d; found = true; break;
+            case ';': key = 0x32; found = true; break;
+            case '@': key = 0x2e; found = true; break;
+            case '*': key = 0x31; found = true; break;
+            case '^': key = 0x36; found = true; break; // up arrow
+            case ',': key = 0x2f; found = true; break;
+            case '.': key = 0x2c; found = true; break;
+            case '/': key = 0x37; found = true; break;
+            case '<': key = 0x2f; shifted = true; found = true; break;
+            case '>': key = 0x2c; shifted = true; found = true; break;
+            case '?': key = 0x37; shifted = true; found = true; break;
+            case '[': key = 0x2d; shifted = true; found = true; break; // maps to ':'
+            case ']': key = 0x32; shifted = true; found = true; break; // maps to ';'
+            default: break;
         }
     }
+
+    if (!found) return false;
     row = key >> 3;
     bit = key & 7;
     return true;
