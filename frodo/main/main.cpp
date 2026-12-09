@@ -320,23 +320,23 @@ static uint8_t hid_usage_to_frodo(uint8_t usage, bool shifted)
         case 0x36: return static_cast<uint8_t>(shifted ? '<' : ',');
         case 0x37: return static_cast<uint8_t>(shifted ? '>' : '.');
         case 0x38: return static_cast<uint8_t>(shifted ? '?' : '/');
-        // USB HID F1-F8 mapped 1:1 to C64 F-keys
-        // F1  -> C64 F1
-        // F2  -> C64 F2
-        // F3  -> C64 F3
-        // F4  -> C64 F4
-        // F5  -> C64 F5
-        // F6  -> C64 F6
-        // F7  -> C64 F7
-        // F8  -> C64 F8
-        case 0x3A: return (uint8_t)'+'; // F1 -> C64 F1
-        case 0x3B: return (uint8_t)','; // F2 -> C64 F2
-        case 0x3C: return (uint8_t)'M'; // F3 -> C64 F3
-        case 0x3D: return (uint8_t)'.'; // F4 -> C64 F4
-        case 0x3E: return (uint8_t)'<'; // F5 -> C64 F5
-        case 0x3F: return (uint8_t)'>'; // F6 -> C64 F6
-        case 0x40: return (uint8_t)'?'; // F7 -> C64 F7
-        case 0x41: return (uint8_t)'/'; // F8 -> C64 F8
+        // USB HID F1-F8 mapped 1:1 to C64 F-keys via PETSCII codes
+        // F1  -> C64 F1: PETSCII $85 (133)
+        // F2  -> C64 F2: PETSCII $89 (137)
+        // F3  -> C64 F3: PETSCII $86 (134)
+        // F4  -> C64 F4: PETSCII $8A (138)
+        // F5  -> C64 F5: PETSCII $87 (135)
+        // F6  -> C64 F6: PETSCII $8B (139)
+        // F7  -> C64 F7: PETSCII $88 (136)
+        // F8  -> C64 F8: PETSCII $8C (140)
+        case 0x3A: return 0x85; // F1 -> C64 F1: PETSCII $85
+        case 0x3B: return 0x89; // F2 -> C64 F2: PETSCII $89
+        case 0x3C: return 0x86; // F3 -> C64 F3: PETSCII $86
+        case 0x3D: return 0x8A; // F4 -> C64 F4: PETSCII $8A
+        case 0x3E: return 0x87; // F5 -> C64 F5: PETSCII $87
+        case 0x3F: return 0x8B; // F6 -> C64 F6: PETSCII $8B
+        case 0x40: return 0x88; // F7 -> C64 F7: PETSCII $88
+        case 0x41: return 0x8C; // F8 -> C64 F8: PETSCII $8C
         default: break;
     }
     return 0xFF;
