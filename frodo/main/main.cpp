@@ -320,14 +320,16 @@ static uint8_t hid_usage_to_frodo(uint8_t usage, bool shifted)
         case 0x36: return static_cast<uint8_t>(shifted ? '<' : ',');
         case 0x37: return static_cast<uint8_t>(shifted ? '>' : '.');
         case 0x38: return static_cast<uint8_t>(shifted ? '?' : '/');
-        case 0x3A: return (uint8_t)'\r'; // F1 -> Return
-        case 0x3B: return (uint8_t)'\x1B'; // F2 -> Escape/RUN-STOP
+        // F1,F2: map to C64 RUN/STOP (games wait for these)
+        // F3-F8: map to useful C64 keys
+        case 0x3A: return (uint8_t)'\x1B'; // F1 -> RUN/STOP
+        case 0x3B: return (uint8_t)'\x1B'; // F2 -> RUN/STOP
         case 0x3C: return (uint8_t)' ';   // F3 -> Space
         case 0x3D: return (uint8_t)'\b'; // F4 -> Backspace
         case 0x3E: return (uint8_t)'\t'; // F5 -> Tab
-        case 0x3F: return (uint8_t)' ';  // F6 -> Space
-        case 0x40: return (uint8_t)'\r'; // F7 -> Return
-        case 0x41: return (uint8_t)'\x1B'; // F8 -> Escape/RUN-STOP
+        case 0x3F: return (uint8_t)' ';   // F6 -> Space
+        case 0x40: return (uint8_t)' ';   // F7 -> Space (extra)
+        case 0x41: return (uint8_t)' ';   // F8 -> Space (extra)
         default: break;
     }
     return 0xFF;
