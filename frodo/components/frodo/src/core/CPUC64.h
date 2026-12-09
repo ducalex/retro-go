@@ -100,6 +100,7 @@ public:
 	void SetTapeSense(bool pressed);
 
 	uint16_t GetPC() const { return pc; }
+	bool IsJammed() const { return jammed; }
 
 	int ExtConfig;			// Memory configuration for ExtRead/WriteByte (0..7)
 

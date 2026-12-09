@@ -224,6 +224,8 @@ void MOS6502_1541::SetState(const MOS6502State *s)
 
 uint8_t MOS6502_1541::CalcIECLines() const
 {
+	if (!ThePrefs.Emul1541Proc)
+		return 0x38;	// no drive: all IEC lines released
 	uint8_t iec = IECLines & TheCIA2->IECLines;
 	iec &= ((iec ^ atn_ack) << 2) | 0xdf;	// ATN acknowledge pulls DATA low
 	return iec;

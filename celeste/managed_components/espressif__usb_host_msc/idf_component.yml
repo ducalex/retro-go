@@ -1,0 +1,29 @@
+dependencies:
+  idf: '>=5.0'
+  usb:
+    public: true
+    rules:
+    - if: idf_version >=6.0
+    - if: target not in ["linux"]
+    version: ^1.6.1
+description: USB Host MSC driver
+files:
+  exclude:
+  - test_app
+  - host_test
+  include:
+  - idf_component.yml
+issues: https://github.com/espressif/esp-usb/issues
+repository: git://github.com/espressif/esp-usb.git
+repository_info:
+  commit_sha: c9789fb856b1ffd43af0f27b0895f4cbd483a8c0
+  path: host/class/msc/usb_host_msc
+targets:
+- esp32s2
+- esp32s3
+- esp32p4
+- esp32h4
+- esp32s31
+- linux
+url: https://github.com/espressif/esp-usb/tree/master/host/class/msc/usb_host_msc
+version: 1.3.1

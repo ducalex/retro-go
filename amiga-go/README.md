@@ -21,7 +21,7 @@ Amiga emulator port for Retro-Go, based on the platform-independent core of
 
 ## Building
 
-Use ESP-IDF **v5.3.5** (as documented for the Martendo32 targets).
+Use ESP-IDF **v5.5.4** (as documented for the Martendo32 targets).
 
 ```bash
 source ~/.espressif/v5.3.5/esp-idf/export.sh
@@ -52,6 +52,9 @@ The full image with launcher + amiga-go is written to
   (port 1); L/R shoulders are the left/right mouse buttons. The same d-pad
   directions also feed the Amiga joystick, so joystick and mouse based games
   both get movement.
+- USB mouse (Martendo32, USB OTG host): a USB HID mouse drives the Amiga mouse
+  on port 1 with relative motion and the left/right/middle buttons. It is
+  unavailable while a second gamepad occupies port 1.
 - Keyboard-ish keys: START -> Return, SELECT -> Space.
 - USB keyboard (Martendo32 USB OTG host): typing is forwarded to the emulated
   Amiga as native key events, so Workbench and keyboard-driven software work.

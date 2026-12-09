@@ -22,6 +22,7 @@ Flash size: 15.688 MB
 - Volume wheel
 - USB-C for charging and firmware updates
 - USB OTG host support: up to two USB HID joysticks/gamepads via a USB hub (player 1/player 2)
+- USB HID mouse support: drives the Amiga mouse in amiga-go
 - USB HID keyboard support: usable as a gamepad in the launcher, or as a real Amiga keyboard in amiga-go (F12 opens the menu)
 
 

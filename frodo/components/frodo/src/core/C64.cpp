@@ -144,6 +144,17 @@ bool character_matrix_key(uint8_t character, unsigned &row, unsigned &bit,
         found = true;
     } else {
         switch (character) {
+            // PETSCII function-key codes supplied by the USB HID adapter.
+            // C64 F2/F4/F6/F8 are the corresponding odd function key plus SHIFT.
+            case 0x85: key = 0x04; found = true; break; // F1
+            case 0x89: key = 0x04; shifted = true; found = true; break; // F2
+            case 0x86: key = 0x05; found = true; break; // F3
+            case 0x8a: key = 0x05; shifted = true; found = true; break; // F4
+            case 0x87: key = 0x06; found = true; break; // F5
+            case 0x8b: key = 0x06; shifted = true; found = true; break; // F6
+            case 0x88: key = 0x03; found = true; break; // F7
+            case 0x8c: key = 0x03; shifted = true; found = true; break; // F8
+
             case ' ': key = 0x3c; found = true; break;
             case '\r':
             case '\n': key = 0x01; found = true; break; // Return
