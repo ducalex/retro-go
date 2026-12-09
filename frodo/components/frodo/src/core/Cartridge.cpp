@@ -115,11 +115,13 @@ void CartridgeOcean::Reset()
 
 uint8_t CartridgeOcean::ReadROML(uint16_t adr, uint8_t ram_byte, bool notLoram)
 {
+	if (bank >= numBanks) return ram_byte;
 	return notLoram ? rom[adr + bank * bankSize] : ram_byte;
 }
 
 uint8_t CartridgeOcean::ReadROMH(uint16_t adr, uint8_t ram_byte, uint8_t basic_byte, bool notLoram, bool notHiram)
 {
+	if (bank >= numBanks) return ram_byte;
 	return notHiram ? rom[adr + bank * bankSize] : ram_byte;
 }
 
@@ -278,24 +280,36 @@ uint8_t CartridgeZaxxon::ReadROMH(uint16_t adr, uint8_t ram_byte, uint8_t basic_
 CartridgeMagicDesk::CartridgeMagicDesk() : ROMCartridge(128, 0x2000)
 {
 	notEXROM = false;
+	defaultNotGAME = notGAME;
 }
 
 void CartridgeMagicDesk::Reset()
 {
 	notEXROM = false;
-
+	notGAME = defaultNotGAME;
 	bank = 0;
+	disabled = false;
 }
 
 uint8_t CartridgeMagicDesk::ReadROML(uint16_t adr, uint8_t ram_byte, bool notLoram)
 {
-	return notLoram ? rom[adr + bank * bankSize] : ram_byte;
+	if (disabled) return ram_byte;
+	if (bank >= numBanks) return ram_byte;
+	return notLoram ? rom[(adr & (bankSize - 1)) + bank * bankSize] : ram_byte;
 }
 
 void CartridgeMagicDesk::WriteIO1(uint16_t adr, uint8_t byte)
 {
+	if (disabled) return;
 	bank = byte & 0x7f;
-	notEXROM = byte & 0x80;
+	if (byte & 0x80) {
+		disabled = true;
+		notEXROM = true;
+		notGAME = true;	// cartridge disabled -> normal C64 memory map
+	} else {
+		notEXROM = false;
+		notGAME = defaultNotGAME;
+	}
 }
 
 
@@ -416,6 +430,26 @@ Cartridge * Cartridge::FromFile(const std::string & path, std::string & ret_erro
 		if (fread(header, sizeof(header), 1, f) != 1)
 			goto error_read;
 
+		{
+			long fsize = 0;
+			uint32_t fnv = 2166136261u;
+			if (fseek(f, 0, SEEK_END) == 0)
+				fsize = ftell(f);
+			if (fseek(f, 0, SEEK_SET) != 0)
+				goto error_read;
+			uint8_t hbuf[512];
+			size_t hn;
+			while ((hn = fread(hbuf, 1, sizeof(hbuf), f)) > 0) {
+				for (size_t hi = 0; hi < hn; hi++) {
+					fnv ^= hbuf[hi];
+					fnv *= 16777619u;
+				}
+			}
+			std::printf("CRT file: size=%ld fnv=%08X\n", fsize, unsigned(fnv));
+			if (fseek(f, 64, SEEK_SET) != 0)
+				goto error_read;
+		}
+
 		// Some cartridge collections use a .crt suffix for a bare 8/16 KiB
 		// ROM dump. Accept only those two unambiguous sizes as generic carts;
 		// malformed files of any other size still fail below.
@@ -514,13 +548,29 @@ Cartridge * Cartridge::FromFile(const std::string & path, std::string & ret_erro
 				offset = 0x2000;
 			} else if (image_type == 18 && chip_start == 0xa000) {	// Special mapping for Zaxxon
 				offset += 0x2000;
+			} else if (chip_start == 0xa000 && cart->bankSize == 0x4000) {
+				// Upper 8K chip of a 16K bank (e.g. type 0/8/21 split CRTs)
+				offset += 0x2000;
 			}
 
+			long fpos = ftell(f);
 			if (fread(cart->ROM() + offset, chip_size, 1, f) != 1)
 				goto error_read;
+			std::printf("CRT chip: bank=%u start=%04X size=%u offset=%04X filepos=%08lX rom0=%02X%02X\n",
+				unsigned(chip_bank), unsigned(chip_start), unsigned(chip_size),
+				unsigned(offset), fpos, cart->ROM()[offset], cart->ROM()[offset + 1]);
 		}
 
 		fclose(f);
+		std::printf("CRT loaded: type=%u exrom=%u game=%u banks=%u bankSize=%u\n",
+			unsigned(image_type), unsigned(image_exrom), unsigned(image_game),
+			cart->numBanks, cart->bankSize);
+		{
+			uint8_t *r = cart->ROM();
+			std::printf("CRT rom: 0000=%02X%02X 0100=%02X%02X 2000=%02X%02X 2100=%02X%02X 4000=%02X%02X 4460=%02X%02X%02X%02X\n",
+				r[0], r[1], r[0x100], r[0x101], r[0x2000], r[0x2001], r[0x2100], r[0x2101],
+				r[0x4000], r[0x4001], r[0x4460], r[0x4461], r[0x4462], r[0x4463]);
+		}
 	}
 	return cart;
 

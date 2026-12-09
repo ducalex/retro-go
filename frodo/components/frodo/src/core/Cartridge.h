@@ -271,6 +271,8 @@ public:
 
 protected:
 	unsigned bank = 0;	// Selected bank
+	bool defaultNotGAME = true;
+	bool disabled = false;
 };
 
 
