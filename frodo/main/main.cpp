@@ -320,23 +320,23 @@ static uint8_t hid_usage_to_frodo(uint8_t usage, bool shifted)
         case 0x36: return static_cast<uint8_t>(shifted ? '<' : ',');
         case 0x37: return static_cast<uint8_t>(shifted ? '>' : '.');
         case 0x38: return static_cast<uint8_t>(shifted ? '?' : '/');
-        // USB HID F1-F8 mapped to C64 function keys
-        // F1  -> C64 RUN/STOP (most games wait for this)
-        // F2  -> C64 RUN/STOP (alternative input)
-        // F3  -> C64 key (Space)
-        // F4  -> C64 key (Backspace)
-        // F5  -> C64 key (Tab)
-        // F6  -> C64 key (Enter/Return)
-        // F7  -> C64 key (Return)
-        // F8  -> C64 key (Escape)
-        case 0x3A: return (uint8_t)'\x1B'; // F1 -> RUN/STOP/Escape
-        case 0x3B: return (uint8_t)'\x1B'; // F2 -> RUN/STOP/Escape
-        case 0x3C: return (uint8_t)' ';   // F3 -> Space
-        case 0x3D: return (uint8_t)'\b'; // F4 -> Backspace
-        case 0x3E: return (uint8_t)'\t'; // F5 -> Tab
-        case 0x3F: return (uint8_t)'\r'; // F6 -> Return/Enter
-        case 0x40: return (uint8_t)'\x1B'; // F7 -> Escape
-        case 0x41: return (uint8_t)' ';   // F8 -> Space (extra)
+        // USB HID F1-F8 mapped 1:1 to C64 F-keys
+        // F1  -> C64 F1
+        // F2  -> C64 F2
+        // F3  -> C64 F3
+        // F4  -> C64 F4
+        // F5  -> C64 F5
+        // F6  -> C64 F6
+        // F7  -> C64 F7
+        // F8  -> C64 F8
+        case 0x3A: return (uint8_t)'+'; // F1 -> C64 F1
+        case 0x3B: return (uint8_t)','; // F2 -> C64 F2
+        case 0x3C: return (uint8_t)'M'; // F3 -> C64 F3
+        case 0x3D: return (uint8_t)'.'; // F4 -> C64 F4
+        case 0x3E: return (uint8_t)'<'; // F5 -> C64 F5
+        case 0x3F: return (uint8_t)'>'; // F6 -> C64 F6
+        case 0x40: return (uint8_t)'?'; // F7 -> C64 F7
+        case 0x41: return (uint8_t)'/'; // F8 -> C64 F8
         default: break;
     }
     return 0xFF;
