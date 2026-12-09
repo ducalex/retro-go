@@ -17,7 +17,7 @@ The formats normally shown by the Retro-Go launcher are:
 | Format | Support | Recommendation |
 |---|---|---|
 | `.prg` | Supported | Usually the quickest and most efficient choice. Programs load directly without emulating a running 1541 drive. |
-| `.crt` | Supported | Also an excellent choice. Cartridges start quickly and avoid drive overhead; common simple and banked cartridge types are supported. |
+| `.crt` | Supported | Also an excellent choice. Cartridges start quickly and avoid drive overhead; common simple and banked cartridge types are supported. **Fix: Recent update resolved Magic Desk cartridge state tracking and performance issues.** |
 | `.t64` | Supported | Fast direct loading like PRG, although tape archives often contain cracktros, menus or documentation that require keyboard input. |
 | `.d64` | Supported | Best when a game needs its original disk layout or custom loader. Loading is authentically slower and full 1541 emulation uses more CPU. |
 | `.zip` | Supported | Convenience wrapper for one supported game image. Put the game itself first in the archive, not a folder entry. Performance after extraction is the same as the contained format. |
