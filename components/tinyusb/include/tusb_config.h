@@ -17,6 +17,7 @@
 
 #ifndef CFG_TUSB_DEBUG
 #define CFG_TUSB_DEBUG 0
+#define CFG_TUSB_DEBUG_PRINTF rg_tusb_printf
 #endif
 
 // Host stack on ESP32-P4 high-speed OTG port (rhport 1, UTMI HS PHY on USB connector).
@@ -39,6 +40,7 @@
 // MSC host is compiled but not yet wired to VFS in rg_storage.c (/usb0 stubbed for now).
 #define CFG_TUH_HUB 2
 #define CFG_TUH_DEVICE_MAX 8
+#define CFG_TUH_ENUM_ATTEMPT_MAX 5
 #define CFG_TUH_HID 12
 #define CFG_TUH_MSC 1
 #define CFG_TUH_MSC_MAXLUN 4

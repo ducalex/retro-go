@@ -16,6 +16,7 @@
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "tusb.h"
 #include "esp_private/usb_phy.h"
+#include "esp_log_write.h"
 #include "diskio_impl.h"
 #include "ff.h"
 #include "class/msc/msc_host.h"
@@ -728,6 +729,17 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
  * supported"); TinyUSB DWC2 implements split transactions (HCD_SPLIT, needs
  * TUH_OPT_HIGH_SPEED && CFG_TUH_HUB), giving TT support for 1.5M/12M HID.
  * MSC is mounted at /usb0... via a FatFs diskio driver (see below). */
+int rg_tusb_printf(const char *format, ...)
+{
+    char buf[256];
+    va_list args;
+    va_start(args, format);
+    int ret = vsnprintf(buf, sizeof(buf), format, args);
+    va_end(args);
+    rg_system_log(RG_LOG_INFO, "tinyusb", "%s", buf);
+    return ret;
+}
+
 static usb_phy_handle_t rg_usb_phy = NULL;
 static int rg_usb_mount_count = 0;
 static bool rg_usb_tinyusb_started = false;
@@ -1057,6 +1069,7 @@ static void rg_usb_powerdown_otg11(void)
             (unsigned long)USB_WRAP.otg_conf.val);
 }
 
+
 static void rg_usb_tinyusb_task(void *arg)
 {
     (void)arg;
@@ -1130,6 +1143,7 @@ static void rg_storage_usb_init(void)
     {
         RG_LOGE("rg_usb: failed to create TinyUSB host task");
         rg_usb_tinyusb_started = false;
+        return;
     }
 }
 

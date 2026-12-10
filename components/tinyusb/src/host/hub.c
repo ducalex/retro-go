@@ -345,9 +345,22 @@ static void config_get_hub_descriptor(tuh_xfer_t* xfer) {
 
 // power the port after prev_port; once every port is done, arm the status poll and complete SET_CONFIG
 static void config_power_next_port(uint8_t daddr, uint8_t prev_port) {
-  if (prev_port < get_hub_itf(daddr)->bNbrPorts &&
-      hub_port_set_feature(daddr, (uint8_t) (prev_port + 1), HUB_FEATURE_PORT_POWER, config_port_power_complete, 0)) {
-    return;
+  if (prev_port < get_hub_itf(daddr)->bNbrPorts)
+  {
+    // Stagger port power-ons by bPwrOn2PwrGood: powering all ports back-to-back
+    // can brown-out slow devices (observed: LS keyboard/touchpad combo on the
+    // last hub port never pulled up when all ports were powered at boot).
+    uint32_t wait_ms = 2u * get_hub_itf(daddr)->bPwrOn2PwrGood_2ms;
+    if (prev_port > 0 && wait_ms > 0)
+    {
+      uint32_t start = tusb_time_millis_api();
+      while ((uint32_t)(tusb_time_millis_api() - start) < wait_ms)
+        ;
+    }
+    if (hub_port_set_feature(daddr, (uint8_t) (prev_port + 1), HUB_FEATURE_PORT_POWER, config_port_power_complete, 0))
+    {
+      return;
+    }
   }
   config_complete(daddr, true);
 }

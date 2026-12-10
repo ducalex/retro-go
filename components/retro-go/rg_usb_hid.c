@@ -1173,6 +1173,7 @@ static int s_xin_slot = -1;
 static uint8_t s_xin_buf[64];
 static uint8_t s_xout_packet[20] = {0x05, 0xff, 0x00, 0xff};
 static bool s_xin_active;
+static bool s_xin_first_logged;
 
 static void rg_xinput_release(void)
 {
@@ -1244,6 +1245,11 @@ static void rg_xinput_in_cb(tuh_xfer_t *xfer)
         rg_xinput_release();
         return;
     }
+    if (!s_xin_first_logged)
+    {
+        s_xin_first_logged = true;
+        RG_LOGI("rg_usb_hid: xinput first report len=%u", (unsigned)xfer->actual_len);
+    }
     rg_xinput_process(s_xin_buf, xfer->actual_len);
     if (!rg_xinput_arm_in())
     {
@@ -1291,6 +1297,7 @@ static void rg_xinput_start(uint8_t daddr, const tusb_desc_endpoint_t *ep_in, co
     s_xin_ep_in = ep_in->bEndpointAddress;
     s_xin_slot = slot;
     s_xin_active = true;
+    s_xin_first_logged = false;
 
     s_device_states[slot] = 0;
     rg_usb_hid_register_gamepad(slot);
@@ -1370,8 +1377,19 @@ static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
         rg_xinput_start(dev_addr, &ep_in, have_out ? &ep_out : NULL);
 }
 
+void tuh_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr)
+{
+    // eventid: 0=attach, 1=remove (hcd_eventid_t). Log only from task context.
+    if (!in_isr && eventid <= 1)
+        RG_LOGI("rg_usb_hid: usb event rhport=%u id=%u", rhport, (unsigned)eventid);
+}
+
 void tuh_mount_cb(uint8_t dev_addr)
 {
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    RG_LOGI("rg_usb_hid: USB device mounted addr=%u speed=%u vid=%04x pid=%04x",
+            dev_addr, (unsigned)tuh_speed_get(dev_addr), vid, pid);
     if (!tuh_descriptor_get_configuration(dev_addr, 0, s_cfg_desc_buf, sizeof(s_cfg_desc_buf), rg_cfg_desc_cb, 0))
         RG_LOGW("rg_usb_hid: cfgdesc queue failed addr=%u", dev_addr);
 }
@@ -1396,6 +1414,9 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *re
     int slot = rg_usb_hid_find_tiny(dev_addr, idx);
     if (slot < 0)
         return;
+
+    if (s_devices[slot].debug_reports++ == 0)
+        RG_LOGI("rg_usb_hid: first report slot=%d addr=%u idx=%u len=%u", slot, dev_addr, idx, len);
 
     rg_usb_hid_process_report(&s_devices[slot], report, len);
 

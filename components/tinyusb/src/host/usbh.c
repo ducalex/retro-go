@@ -173,8 +173,11 @@ OSAL_QUEUE_DEF(usbh_int_set, _usbh_qdef, CFG_TUH_TASK_QUEUE_SZ, hcd_event_t);
 static osal_queue_t _usbh_q;
 
 #if CFG_TUH_HUB
-// Deferred attachment queue, only needed when using hub
-OSAL_QUEUE_DEF(usbh_int_set, _usbh_daqdef, CFG_TUH_HUB, hcd_event_t);
+// Deferred attachment queue, only needed when using hub.
+// Depth must cover one deferred attach per downstream port that can attach
+// while another device is enumerating (e.g. 4+ devices already plugged into
+// a hub at power-on); CFG_TUH_HUB (number of hubs) is far too small for that.
+OSAL_QUEUE_DEF(usbh_int_set, _usbh_daqdef, 8, hcd_event_t);
 static osal_queue_t _usbh_daq;
 #endif
 
@@ -2045,7 +2048,7 @@ enum {                                      // USB 2.0 specs 7.1.7 for timing
   ENUM_RESET_ROOT_DELAY_MS           = 60,  // T(DRSTr)  minimum 50 ms; i.MX RT needs 60 to let its 55 ms reset finish
   ENUM_RESET_ROOT_POST_DELAY_MS      = CFG_TUH_ENUM_RESET_ROOT_POST_DELAY_MS, // delay after root port reset before getting speed/status
   ENUM_RESET_HUB_DELAY_MS            = 20,  // T(DRST)   10-20 ms for hub reset
-  ENUM_RESET_RECOVERY_DELAY_MS       = 50,  // T(RSTRCY) minimum 10 ms; 50 as Linux (hub_port_reset), many devices need more
+  ENUM_RESET_RECOVERY_DELAY_MS       = 150, // T(RSTRCY) minimum 10 ms; 50 as Linux (hub_port_reset), many devices need more. Raised: some LS keyboard/touchpad combos stall EP0 if addressed too soon after reset.
   ENUM_SET_ADDRESS_RECOVERY_DELAY_MS = 10,  // USB 2.0 Spec 9.2.6.3 min is 2 ms; 10 as Linux (hub_port_init)
   ENUM_XFER_RETRY_DELAY_MS           = 100, // gap before a failed enumeration request is sent again, as Linux
 };
