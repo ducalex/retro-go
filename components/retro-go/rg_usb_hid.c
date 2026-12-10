@@ -305,6 +305,10 @@ static void rg_usb_hid_release_device(rg_usb_hid_device_t *device)
         return;
 
     int slot = device - s_devices;
+    if (slot >= 0 && slot < RG_USB_HID_MAX_DEVICES)
+        s_device_states[slot] = 0;
+    if (device->is_keyboard)
+        rg_usb_hid_reset_keyboard_state(device);
     if (device->started && !device->is_keyboard && !device->is_mouse)
         rg_usb_hid_unregister_gamepad(slot);
     if (device->started && device->is_mouse)
@@ -806,23 +810,6 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
     if (!device->is_keyboard && !device->is_mouse)
         s_device_states[slot] = combined;
 
-    bool idle_report =
-        (length == 2 && data[0] == 0x00 && data[1] == 0x0E) ||
-        (length == 4 && data[0] == 0xFF && data[1] == 0x07 &&
-         data[2] == 0x00 && data[3] == 0x08);
-    bool interesting = !idle_report || combined != previous;
-    if (interesting && device->debug_reports < 512)
-    {
-        char hex[49];
-        int off = 0;
-        size_t count = length < 16 ? length : 16;
-        for (size_t i = 0; i < count; ++i)
-            off += snprintf(hex + off, sizeof(hex) - off, "%02X ", data[i]);
-        RG_LOGI("rg_usb_hid: %d state=%08X prev=%08X id=%u len=%u mdx=%d mdy=%d data=%s",
-                slot, (unsigned)combined, (unsigned)previous, report_id, (unsigned)length,
-                (int)mouse_dx, (int)mouse_dy, hex);
-        device->debug_reports++;
-    }
 }
 
 /* Shared by the esp-usb task (non-P4) and TinyUSB callbacks (P4). proto uses
@@ -987,18 +974,6 @@ static void rg_usb_hid_task(void *arg)
         size_t desc_len = 0;
         uint8_t *desc = hid_host_get_report_descriptor(handle, &desc_len);
         int fields = desc ? rg_usb_hid_parse_descriptor(device, desc, desc_len) : 0;
-        if (desc && desc_len)
-        {
-            for (size_t i = 0; i < desc_len; i += 16)
-            {
-                char hex[49];
-                int off = 0;
-                size_t count = (desc_len - i) < 16 ? (desc_len - i) : 16;
-                for (size_t j = 0; j < count; ++j)
-                    off += snprintf(hex + off, sizeof(hex) - off, "%02X ", desc[i + j]);
-                RG_LOGI("rg_usb_hid: desc[%u] %s", (unsigned)i, hex);
-            }
-        }
         if (fields <= 0)
         {
             // Some mice/keyboards behind hubs behave poorly in report-protocol mode
@@ -1029,21 +1004,6 @@ static void rg_usb_hid_task(void *arg)
         }
 
         const bool is_gamepad = rg_usb_hid_classify(device, params.proto);
-
-        for (int i = 0; i < device->field_count; ++i)
-        {
-            const rg_hid_field_t *field = &device->fields[i];
-            if (field->usage_page == RG_HID_PAGE_GENERIC_DESKTOP &&
-                (field->usage == RG_HID_USAGE_X || field->usage == RG_HID_USAGE_Y ||
-                 field->usage == RG_HID_USAGE_HAT))
-                RG_LOGI("rg_usb_hid: %d axis usage=0x%02X id=%u bits=%u min=%d max=%d",
-                        msg.device, field->usage, field->report_id, field->bit_size,
-                        (int)field->logical_min, (int)field->logical_max);
-            RG_LOGI("rg_usb_hid: %d field page=0x%04X usage=0x%04X id=%u off=%u bits=%u min=%d max=%d const=%u rel=%u",
-                    msg.device, field->usage_page, field->usage, field->report_id, field->bit_offset,
-                    field->bit_size, (int)field->logical_min, (int)field->logical_max,
-                    field->is_constant, field->is_relative);
-        }
 
         if (device->is_mouse)
         {
@@ -1173,15 +1133,6 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *report_desc,
     }
 
     const bool is_gamepad = rg_usb_hid_classify(device, proto);
-
-    for (int i = 0; i < device->field_count; ++i)
-    {
-        const rg_hid_field_t *field = &device->fields[i];
-        RG_LOGI("rg_usb_hid: %d field page=0x%04X usage=0x%04X id=%u off=%u bits=%u min=%d max=%d const=%u rel=%u",
-                slot, field->usage_page, field->usage, field->report_id, field->bit_offset,
-                field->bit_size, (int)field->logical_min, (int)field->logical_max,
-                field->is_constant, field->is_relative);
-    }
 
     if (device->is_mouse)
     {
@@ -1341,6 +1292,7 @@ static void rg_xinput_start(uint8_t daddr, const tusb_desc_endpoint_t *ep_in, co
     s_xin_slot = slot;
     s_xin_active = true;
 
+    s_device_states[slot] = 0;
     rg_usb_hid_register_gamepad(slot);
     device->started = true;
     RG_LOGI("rg_usb_hid: xinput gamepad %d connected (addr=%u ep=%02x)", slot, daddr, s_xin_ep_in);
@@ -1381,7 +1333,7 @@ static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
         total = (uint16_t)(s_cfg_desc_buf[2] | (s_cfg_desc_buf[3] << 8));
     if (total > xfer->actual_len)
         total = xfer->actual_len;
-    RG_LOGI("rg_usb_hid: cfgdesc addr=%u len=%u", dev_addr, (unsigned)total);
+
     uint16_t off = 0;
     uint8_t cur_itf = 0xFF;
     tusb_desc_endpoint_t ep_in = {0}, ep_out = {0};
@@ -1395,9 +1347,6 @@ static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
         if (type == 4 && len >= 9) // interface
         {
             cur_itf = s_cfg_desc_buf[off + 2];
-            RG_LOGI("rg_usb_hid: cfgdesc itf num=%u alt=%u eps=%u class=%02x sub=%02x proto=%02x",
-                    s_cfg_desc_buf[off + 2], s_cfg_desc_buf[off + 3], s_cfg_desc_buf[off + 4],
-                    s_cfg_desc_buf[off + 5], s_cfg_desc_buf[off + 6], s_cfg_desc_buf[off + 7]);
         }
         else if (type == 5 && len >= 7) // endpoint
         {
@@ -1411,15 +1360,6 @@ static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
                 memcpy(&ep_out, s_cfg_desc_buf + off, sizeof(ep_out));
                 have_out = true;
             }
-            RG_LOGI("rg_usb_hid: cfgdesc ep addr=%02x attr=%02x mps=%u int=%u",
-                    s_cfg_desc_buf[off + 2], s_cfg_desc_buf[off + 3],
-                    (unsigned)(s_cfg_desc_buf[off + 4] | (s_cfg_desc_buf[off + 5] << 8)),
-                    s_cfg_desc_buf[off + 6]);
-        }
-        else if (type == 0x21 && len >= 9) // HID
-        {
-            RG_LOGI("rg_usb_hid: cfgdesc hidclass len=%u reportlen=%u", len,
-                    (unsigned)(s_cfg_desc_buf[off + 7] | (s_cfg_desc_buf[off + 8] << 8)));
         }
         off += len;
     }
@@ -1432,10 +1372,6 @@ static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
 
 void tuh_mount_cb(uint8_t dev_addr)
 {
-    uint16_t vid = 0, pid = 0;
-    tuh_vid_pid_get(dev_addr, &vid, &pid);
-    RG_LOGI("rg_usb_hid: USB device mounted addr=%u speed=%u vid=%04x pid=%04x",
-            dev_addr, (unsigned)tuh_speed_get(dev_addr), vid, pid);
     if (!tuh_descriptor_get_configuration(dev_addr, 0, s_cfg_desc_buf, sizeof(s_cfg_desc_buf), rg_cfg_desc_cb, 0))
         RG_LOGW("rg_usb_hid: cfgdesc queue failed addr=%u", dev_addr);
 }

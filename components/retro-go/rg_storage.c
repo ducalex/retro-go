@@ -1141,12 +1141,10 @@ static void rg_storage_usb_deinit(void)
     for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
         if (rg_usb_msc_devices[i])
             rg_tiny_msc_unmount(rg_usb_msc_devices[i]->daddr);
-    tusb_deinit(1);
-    if (rg_usb_phy)
-    {
-        usb_del_phy(rg_usb_phy);
-        rg_usb_phy = NULL;
-    }
+    /* tusb_deinit() must run in the tuh_task context (it walks all devices
+     * and calls driver close callbacks); calling it here races the host
+     * task when devices are polling. The hardware resets on the upcoming
+     * reboot anyway, so leave the host/PHY running (as the esp-usb path did). */
     rg_usb_mount_count = 0;
     rg_usb_tinyusb_started = false;
 }
