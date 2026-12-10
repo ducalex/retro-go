@@ -12,12 +12,20 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
+#include "driver/gpio.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "tusb.h"
+#include "esp_private/usb_phy.h"
+#include "diskio_impl.h"
+#include "ff.h"
+#include "class/msc/msc_host.h"
+#include <freertos/semphr.h>
+#include "hal/usb_wrap_ll.h"
+#include "soc/usb_wrap_struct.h"
+#else
 #include "usb/usb_host.h"
 #include "usb/msc_host.h"
 #include "usb/msc_host_vfs.h"
-#include "driver/gpio.h"
-#if CONFIG_IDF_TARGET_ESP32P4
-#include "hal/usb_wrap_ll.h"
 #endif
 #endif
 
@@ -710,42 +718,441 @@ bool rg_storage_unzip_file(const char *zip_path, const char *filter, void **data
 }
 #endif
 
-#if defined(RG_STORAGE_USBOTG_HOST)
+#if defined(RG_STORAGE_USBOTG_HOST) && defined(RG_INPUT_USB_GAMEPAD)
+#include "rg_usb_hid.h"
+#endif
 
 #if CONFIG_IDF_TARGET_ESP32P4
-#include "hal/usb_wrap_ll.h"
-#include "hal/usb_dwc_ll.h"
-#include "hal/usb_dwc_hal.h"
-#include "soc/usb_wrap_struct.h"
+/* ESP32-P4: TinyUSB host on rhport 1 (HS/UTMI OTG). esp-usb has no TT, so FS/LS
+ * devices behind an HS hub are rejected ("transaction translator (TT) is not
+ * supported"); TinyUSB DWC2 implements split transactions (HCD_SPLIT, needs
+ * TUH_OPT_HIGH_SPEED && CFG_TUH_HUB), giving TT support for 1.5M/12M HID.
+ * MSC is mounted at /usb0... via a FatFs diskio driver (see below). */
+static usb_phy_handle_t rg_usb_phy = NULL;
+static int rg_usb_mount_count = 0;
+static bool rg_usb_tinyusb_started = false;
 
-esp_err_t __real_hcd_port_init(int port_number, const void *port_config, void **port_hdl);
-esp_err_t __wrap_hcd_port_init(int port_number, const void *port_config, void **port_hdl)
+/* TinyUSB MSC -> FatFs VFS (/usb0, /usb1, ...). Mounting is deferred to
+ * rg_usb_msc_event_task: tuh_msc_mount_cb runs in tuh_task context, and
+ * f_mount() blocks on diskio reads whose completions need tuh_task running. */
+#define RG_USB_MAX_DEVICES (CONFIG_FATFS_VOLUME_COUNT > 1 ? CONFIG_FATFS_VOLUME_COUNT - 1 : 1)
+
+typedef struct
 {
-    esp_err_t err = __real_hcd_port_init(port_number, port_config, port_hdl);
-    if (err == ESP_OK && port_number == 0)
-        usb_dwc_ll_hcfg_set_fsls_supp_only(USB_DWC_LL_GET_HW(port_number));
-    return err;
+    uint8_t daddr;
+    uint8_t lun;
+    uint32_t block_count;
+    uint32_t block_size;
+    BYTE pdrv;
+    char drive[3];
+    char *base_path;
+    FATFS *fs;
+    bool mounted;
+    volatile bool present;
+    volatile bool xfer_ok;
+    SemaphoreHandle_t done;
+    SemaphoreHandle_t io_lock;
+} rg_tiny_msc_t;
+
+typedef struct
+{
+    uint8_t daddr;
+    bool connected;
+} rg_usb_msc_event_t;
+
+static rg_tiny_msc_t *rg_usb_msc_devices[RG_USB_MAX_DEVICES] = {0};
+static QueueHandle_t rg_usb_msc_queue = NULL;
+
+static rg_tiny_msc_t *rg_tiny_msc_find_daddr(uint8_t daddr)
+{
+    for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
+        if (rg_usb_msc_devices[i] && rg_usb_msc_devices[i]->daddr == daddr)
+            return rg_usb_msc_devices[i];
+    return NULL;
 }
 
-/* Deterministic FS/LS-only setup for the ESP32-P4 DWC host. IDF's hub driver has
- * no transaction translator (TT), so an HS root port drops FS/LS devices behind a
- * hub ("transaction translator (TT) is not supported"). Setting the HCFG FSLS bits
- * right after HAL init (before the port is enabled/reset) makes the root port
- * FS/LS-only, which is what lets FS mice and gamepads work through a hub.
- * This is tracked code (enabled by -Wl,--wrap=usb_dwc_hal_init) rather than a
- * patched managed component, so it survives a clean/fresh component fetch. */
-void __real_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id);
-void __wrap_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id)
+static rg_tiny_msc_t *rg_tiny_msc_find_pdrv(BYTE pdrv)
 {
-    __real_usb_dwc_hal_init(hal, port_id);
-    if (hal && hal->dev)
+    for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
+        if (rg_usb_msc_devices[i] && rg_usb_msc_devices[i]->pdrv == pdrv)
+            return rg_usb_msc_devices[i];
+    return NULL;
+}
+
+static bool rg_tiny_msc_complete(uint8_t dev_addr, const tuh_msc_complete_data_t *cb_data)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_daddr(dev_addr);
+    if (dev)
     {
-        // Only force FS/LS support. On ESP32-P4 (HS PHY) the HAL manages
-        // phy clock/frame interval; overriding them breaks LS-behind-FS-hub.
-        usb_dwc_ll_hcfg_set_fsls_supp_only(hal->dev);
+        dev->xfer_ok = cb_data && cb_data->csw && cb_data->csw->status == MSC_CSW_STATUS_PASSED;
+        if (dev->done)
+            xSemaphoreGive(dev->done);
+    }
+    return true;
+}
+
+static DRESULT rg_tiny_msc_xfer(rg_tiny_msc_t *dev, bool write, uint32_t sector, void *buff, uint32_t count)
+{
+    if (!dev || !dev->present || !tuh_msc_mounted(dev->daddr))
+        return RES_ERROR;
+
+    xSemaphoreTake(dev->io_lock, portMAX_DELAY);
+    DRESULT result = RES_OK;
+    uint8_t *buf = (uint8_t *)buff;
+    while (count > 0)
+    {
+        uint32_t chunk = count > 32 ? 32 : count;
+        dev->xfer_ok = false;
+        while (xSemaphoreTake(dev->done, 0) == pdTRUE)
+            ;
+        bool queued = write
+            ? tuh_msc_write10(dev->daddr, dev->lun, buf, sector, (uint16_t)chunk, rg_tiny_msc_complete, 0)
+            : tuh_msc_read10(dev->daddr, dev->lun, buf, sector, (uint16_t)chunk, rg_tiny_msc_complete, 0);
+        if (!queued)
+        {
+            RG_LOGE("rg_usb: MSC %s queue failed (addr %u)", write ? "write" : "read", dev->daddr);
+            result = RES_ERROR;
+            break;
+        }
+        if (xSemaphoreTake(dev->done, pdMS_TO_TICKS(5000)) != pdTRUE)
+        {
+            RG_LOGE("rg_usb: MSC %s timeout (addr %u lba %lu)", write ? "write" : "read", dev->daddr, (unsigned long)sector);
+            result = RES_ERROR;
+            break;
+        }
+        if (!dev->xfer_ok)
+        {
+            RG_LOGE("rg_usb: MSC %s failed (addr %u lba %lu)", write ? "write" : "read", dev->daddr, (unsigned long)sector);
+            result = RES_ERROR;
+            break;
+        }
+        sector += chunk;
+        buf += chunk * dev->block_size;
+        count -= chunk;
+    }
+    xSemaphoreGive(dev->io_lock);
+    return result;
+}
+
+static DSTATUS rg_tiny_msc_disk_init(BYTE pdrv)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_pdrv(pdrv);
+    return (dev && dev->present && dev->block_size > 0) ? 0 : STA_NOINIT;
+}
+
+static DSTATUS rg_tiny_msc_disk_status(BYTE pdrv)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_pdrv(pdrv);
+    return (dev && dev->present && tuh_msc_mounted(dev->daddr)) ? 0 : (STA_NOINIT | STA_NODISK);
+}
+
+static DRESULT rg_tiny_msc_disk_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_pdrv(pdrv);
+    return dev ? rg_tiny_msc_xfer(dev, false, sector, buff, count) : RES_ERROR;
+}
+
+static DRESULT rg_tiny_msc_disk_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_pdrv(pdrv);
+    return dev ? rg_tiny_msc_xfer(dev, true, sector, (void *)buff, count) : RES_ERROR;
+}
+
+static DRESULT rg_tiny_msc_disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
+{
+    rg_tiny_msc_t *dev = rg_tiny_msc_find_pdrv(pdrv);
+    if (!dev)
+        return RES_ERROR;
+    switch (cmd)
+    {
+    case CTRL_SYNC:
+        return RES_OK;
+    case GET_SECTOR_COUNT:
+        *(DWORD *)buff = dev->block_count;
+        return RES_OK;
+    case GET_SECTOR_SIZE:
+        *(WORD *)buff = (WORD)dev->block_size;
+        return RES_OK;
+    default:
+        return RES_ERROR; // GET_BLOCK_SIZE etc: unsupported, like esp-usb diskio
     }
 }
+
+static const ff_diskio_impl_t rg_tiny_msc_disk_impl = {
+    .init = rg_tiny_msc_disk_init,
+    .status = rg_tiny_msc_disk_status,
+    .read = rg_tiny_msc_disk_read,
+    .write = rg_tiny_msc_disk_write,
+    .ioctl = rg_tiny_msc_disk_ioctl,
+};
+
+static void rg_tiny_msc_mount(uint8_t daddr)
+{
+    int slot = -1;
+    for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
+        if (!rg_usb_msc_devices[i])
+        {
+            slot = i;
+            break;
+        }
+    if (slot < 0)
+    {
+        RG_LOGW("rg_usb: no free slot for MSC device (max %d)", RG_USB_MAX_DEVICES);
+        return;
+    }
+
+    rg_tiny_msc_t *dev = calloc(1, sizeof(*dev));
+    if (!dev)
+        return;
+    dev->daddr = daddr;
+    dev->lun = 0;
+    dev->block_count = tuh_msc_get_block_count(daddr, 0);
+    dev->block_size = tuh_msc_get_block_size(daddr, 0);
+    dev->present = true;
+    if (!dev->block_count || !dev->block_size)
+    {
+        RG_LOGW("rg_usb: MSC addr %u has no usable LUN0 geometry (count=%lu size=%lu)",
+                daddr, (unsigned long)dev->block_count, (unsigned long)dev->block_size);
+        free(dev);
+        return;
+    }
+
+    dev->done = xSemaphoreCreateBinary();
+    dev->io_lock = xSemaphoreCreateMutex();
+    if (!dev->done || !dev->io_lock || ff_diskio_get_drive(&dev->pdrv) != ESP_OK)
+    {
+        RG_LOGE("rg_usb: MSC addr %u setup failed", daddr);
+        if (dev->done) vSemaphoreDelete(dev->done);
+        if (dev->io_lock) vSemaphoreDelete(dev->io_lock);
+        free(dev);
+        return;
+    }
+
+    snprintf(dev->drive, sizeof(dev->drive), "%c:", '0' + dev->pdrv);
+    char path[16];
+    snprintf(path, sizeof(path), RG_STORAGE_USB_MOUNT_PATH "%d", slot);
+    dev->base_path = strdup(path);
+    if (!dev->base_path)
+    {
+        vSemaphoreDelete(dev->done);
+        vSemaphoreDelete(dev->io_lock);
+        free(dev);
+        return;
+    }
+
+    // Publish the device before mounting: diskio init/status look it up by pdrv.
+    rg_usb_msc_devices[slot] = dev;
+    ff_diskio_register(dev->pdrv, &rg_tiny_msc_disk_impl);
+
+    const esp_vfs_fat_conf_t conf = {
+        .base_path = dev->base_path,
+        .fat_drive = dev->drive,
+        .max_files = 4,
+    };
+    esp_err_t err = esp_vfs_fat_register_cfg(&conf, &dev->fs);
+    FRESULT fres = FR_INVALID_DRIVE;
+    if (err == ESP_OK)
+        fres = f_mount(dev->fs, dev->drive, 1);
+    if (err != ESP_OK || fres != FR_OK)
+    {
+        RG_LOGW("rg_usb: failed to mount %s (err=%s fresult=%d)", path, esp_err_to_name(err), (int)fres);
+        if (err == ESP_OK)
+            esp_vfs_fat_unregister_path(dev->base_path);
+        ff_diskio_unregister(dev->pdrv);
+        rg_usb_msc_devices[slot] = NULL;
+        free(dev->base_path);
+        vSemaphoreDelete(dev->done);
+        vSemaphoreDelete(dev->io_lock);
+        free(dev);
+        return;
+    }
+
+    dev->mounted = true;
+    rg_usb_mount_count++;
+    RG_LOGI("rg_usb: mounted %s (addr %u, %lu blocks x %lu B)", path, daddr,
+            (unsigned long)dev->block_count, (unsigned long)dev->block_size);
+}
+
+static void rg_tiny_msc_unmount(uint8_t daddr)
+{
+    int slot = -1;
+    for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
+        if (rg_usb_msc_devices[i] && rg_usb_msc_devices[i]->daddr == daddr)
+        {
+            slot = i;
+            break;
+        }
+    if (slot < 0)
+        return;
+
+    rg_tiny_msc_t *dev = rg_usb_msc_devices[slot];
+    dev->present = false;
+    f_mount(NULL, dev->drive, 0);
+    esp_vfs_fat_unregister_path(dev->base_path);
+    ff_diskio_unregister(dev->pdrv);
+    RG_LOGI("rg_usb: unmounted %s%d", RG_STORAGE_USB_MOUNT_PATH, slot);
+    free(dev->base_path);
+    vSemaphoreDelete(dev->done);
+    vSemaphoreDelete(dev->io_lock);
+    free(dev);
+    rg_usb_msc_devices[slot] = NULL;
+    if (rg_usb_mount_count > 0)
+        rg_usb_mount_count--;
+}
+
+static void rg_usb_msc_event_task(void *arg)
+{
+    (void)arg;
+    rg_usb_msc_event_t event;
+    while (xQueueReceive(rg_usb_msc_queue, &event, portMAX_DELAY) == pdTRUE)
+    {
+        if (event.connected)
+            rg_tiny_msc_mount(event.daddr);
+        else
+            rg_tiny_msc_unmount(event.daddr);
+    }
+}
+
+void tuh_msc_mount_cb(uint8_t dev_addr)
+{
+    if (!rg_usb_msc_queue)
+        return;
+    rg_usb_msc_event_t event = {.daddr = dev_addr, .connected = true};
+    if (xQueueSend(rg_usb_msc_queue, &event, 0) != pdTRUE)
+        RG_LOGW("rg_usb: MSC mount queue full (addr %u)", dev_addr);
+}
+
+void tuh_msc_umount_cb(uint8_t dev_addr)
+{
+    if (!rg_usb_msc_queue)
+        return;
+    rg_usb_msc_event_t event = {.daddr = dev_addr, .connected = false};
+    if (xQueueSend(rg_usb_msc_queue, &event, 0) != pdTRUE)
+        RG_LOGW("rg_usb: MSC umount queue full (addr %u)", dev_addr);
+}
+
+static void rg_usb_powerdown_otg11(void)
+{
+    RG_LOGI("rg_usb: DWC selected, FSLS phy pad_enable=%d (usb_wrap otg_conf=0x%08lx)",
+            (int)usb_wrap_ll_phy_is_pad_enabled(&USB_WRAP), (unsigned long)USB_WRAP.otg_conf.val);
+
+    // The HS/UTMI DWC host talks over its dedicated USB pads (module pins 16/17) and does
+    // not need the OTG11 FSLS PHY that is mapped to GPIO26/27 (buttons A/B). Powering that
+    // PHY block back down and returning the pads to GPIO inputs prevents the FSLS bus-idle
+    // state from holding the gamepad lines low.
+    LP_AON_CLKRST.hp_usb_clkrst_ctrl0.usb_otg11_48m_clk_en = 0;
+    HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en = 0;
+    LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg11 = 1;
+    LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg11 = 0;
+    USB_WRAP.otg_conf.usb_pad_enable = 0;
+    gpio_config_t gpio_cfg = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_26) | (1ULL << GPIO_NUM_27),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&gpio_cfg);
+    RG_LOGI("rg_usb: OTG11 FSLS PHY powered down, GPIO26/27 restored (otg_conf=0x%08lx)",
+            (unsigned long)USB_WRAP.otg_conf.val);
+}
+
+static void rg_usb_tinyusb_task(void *arg)
+{
+    (void)arg;
+
+    // UTMI HS PHY for rhport 1 (upstream TinyUSB espressif BSP board_init does the same).
+    const usb_phy_config_t phy_conf = {
+        .controller = USB_PHY_CTRL_OTG,
+        .target = USB_PHY_TARGET_UTMI,
+        .otg_mode = USB_OTG_MODE_HOST,
+        .otg_speed = USB_PHY_SPEED_UNDEFINED,
+        .ext_io_conf = NULL,
+        .otg_io_conf = NULL,
+    };
+    esp_err_t err = usb_new_phy(&phy_conf, &rg_usb_phy);
+    if (err != ESP_OK)
+    {
+        RG_LOGE("rg_usb: usb_new_phy failed: %s", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    rg_usb_powerdown_otg11();
+
+    const tusb_rhport_init_t host_init = {
+        .role = TUSB_ROLE_HOST,
+        .speed = TUSB_SPEED_AUTO,
+    };
+    if (!tusb_init(1, &host_init))
+    {
+        RG_LOGE("rg_usb: tusb_init(1) failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    RG_LOGI("rg_usb: TinyUSB host installed (rhport 1, HS), waiting for USB devices");
+
+#if defined(RG_INPUT_USB_GAMEPAD)
+    rg_usb_hid_init();
 #endif
+
+    for (;;)
+        tuh_task();
+}
+
+int rg_storage_usb_mount_count(void)
+{
+    return rg_usb_mount_count;
+}
+
+bool rg_storage_usb_wait(int64_t timeout_ms)
+{
+    int64_t deadline = rg_system_timer() + timeout_ms * 1000;
+    while (rg_usb_mount_count == 0 && rg_system_timer() < deadline)
+        rg_task_delay(10);
+    return rg_usb_mount_count > 0;
+}
+
+static void rg_storage_usb_init(void)
+{
+    if (rg_usb_tinyusb_started)
+        return;
+    rg_usb_tinyusb_started = true;
+
+    rg_usb_msc_queue = xQueueCreate(8, sizeof(rg_usb_msc_event_t));
+    if (rg_usb_msc_queue && xTaskCreate(rg_usb_msc_event_task, "rg_usb_event", 6144, NULL, 4, NULL) != pdPASS)
+        RG_LOGE("rg_usb: failed to create MSC event task");
+    if (!rg_usb_msc_queue)
+        RG_LOGE("rg_usb: failed to create MSC event queue");
+
+    if (xTaskCreate(rg_usb_tinyusb_task, "rg_usb_host", 8192, NULL, 5, NULL) != pdPASS)
+    {
+        RG_LOGE("rg_usb: failed to create TinyUSB host task");
+        rg_usb_tinyusb_started = false;
+    }
+}
+
+static void rg_storage_usb_deinit(void)
+{
+#if defined(RG_INPUT_USB_GAMEPAD)
+    rg_usb_hid_deinit();
+#endif
+    for (int i = 0; i < RG_USB_MAX_DEVICES; i++)
+        if (rg_usb_msc_devices[i])
+            rg_tiny_msc_unmount(rg_usb_msc_devices[i]->daddr);
+    tusb_deinit(1);
+    if (rg_usb_phy)
+    {
+        usb_del_phy(rg_usb_phy);
+        rg_usb_phy = NULL;
+    }
+    rg_usb_mount_count = 0;
+    rg_usb_tinyusb_started = false;
+}
+
+#else /* !CONFIG_IDF_TARGET_ESP32P4 */
+#if defined(RG_STORAGE_USBOTG_HOST)
 
 #if defined(RG_INPUT_USB_GAMEPAD)
 #include "rg_usb_hid.h"
@@ -1008,5 +1415,7 @@ static void rg_storage_usb_deinit(void)
         rg_usb_queue = NULL;
     }
 }
+
+#endif /* CONFIG_IDF_TARGET_ESP32P4 */
 
 #endif /* RG_STORAGE_USBOTG_HOST */

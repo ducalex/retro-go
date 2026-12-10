@@ -10,17 +10,11 @@ else() # esp-idf 4.1 - 4.4
     set(COMPONENT_REQUIRES "spi_flash fatfs app_update esp_adc_cal json nvs_flash esp_wifi esp_http_client")
 endif()
 
-if(IDF_TARGET STREQUAL "esp32p4") # USB Host for mass storage and HID (fetched via idf_component.yml)
-    list(APPEND COMPONENT_REQUIRES "usb")
-    list(APPEND COMPONENT_REQUIRES "espressif__usb_host_msc")
-    list(APPEND COMPONENT_REQUIRES "espressif__usb_host_hid")
+if(IDF_TARGET STREQUAL "esp32p4") # USB Host via local TinyUSB (components/tinyusb, from tinyusb-master.zip)
+    list(APPEND COMPONENT_REQUIRES "tinyusb")
+    list(APPEND COMPONENT_REQUIRES "usb") # IDF builtin usb_phy (usb_new_phy) for the UTMI HS PHY
 endif()
 register_component()
-
-if(IDF_TARGET STREQUAL "esp32p4")
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=hcd_port_init")
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_dwc_hal_init")
-endif()
 
 # Small size is preferred because of the small cache and most things here aren't performance sensitive!
 # rg_display and rg_audio benefit from higher optimization (which of -O2 or -O3 is better depends...)

@@ -5,16 +5,5 @@ dependencies:
     version: "^1.7.0"
     rules:
       - if: "idf_version >=6.0"
-  espressif/usb:
-    version: ">=1.6.0"
-    rules:
-      - if: "target == esp32p4"
-      - if: "idf_version >=5.5.3"
-  usb_host_msc:
-    version: "^1.1.1"
-    rules:
-      - if: "target == esp32p4"
-  usb_host_hid:
-    version: "^1.2.0"
-    rules:
-      - if: "target == esp32p4"
+  # esp32p4 USB host uses the local TinyUSB component (components/tinyusb,
+  # from tinyusb-master.zip) for TT/split support; esp-usb is not used on P4.

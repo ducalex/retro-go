@@ -82,8 +82,8 @@ On supported devices (e.g. Martendo32), the USB OTG port can be used as a USB ho
 
 - **Input:** USB HID gamepads/joysticks (two can be used via a USB hub), mouse, and keyboard. Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard and maps a USB mouse to the Amiga mouse.
 - **Storage:** USB Mass Storage (FAT32) is mounted at `/usb0` (used by the MP3 Player; the file picker/playlist can browse mounted USB drives when available).
-- **Speed/compatibility (ESP32-P4):** tested with ESP-IDF 5.5.4 / 6.1.1 + `espressif__usb` 1.6.1. Full-Speed (12M) HID devices work directly and behind a USB hub. Low-Speed (1.5M) HID devices work when plugged in directly, but **do not work behind a USB hub** on this stack (`Connected device is LS, transaction translator (TT) is not supported`; ESP32-P4 FS/LS-only host mode for LS-behind-hub is not supported by this IDF/esp-usb combination).
-- **Mouse speed (Linux):** check with `lsusb -t` (`1.5M` = Low-Speed, `12M` = Full-Speed, `480M` = High-Speed). For hub use, prefer a Full-Speed (12M) mouse; plug Low-Speed mice directly.
+- **Speed/compatibility (ESP32-P4):** tested with ESP-IDF 5.5.4. On ESP32-P4 the USB host now uses the bundled TinyUSB stack (`components/tinyusb`, from `tinyusb-master.zip`) instead of `espressif__usb`, because esp-usb has no transaction translator (TT) support (`Connected device is LS, transaction translator (TT) is not supported`). TinyUSB implements split transactions, so both Low-Speed (1.5M) and Full-Speed (12M) HID devices — gamepads, mice and keyboards — work directly **and behind a USB hub**. USB Mass Storage is likewise mounted via TinyUSB MSC at `/usb0` (LUN 0).
+
 
 ## BIOS files
 Some emulators support loading a BIOS. The files should be placed as follows:
