@@ -740,9 +740,9 @@ void __wrap_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id)
     __real_usb_dwc_hal_init(hal, port_id);
     if (hal && hal->dev)
     {
+        // Only force FS/LS support. On ESP32-P4 (HS PHY) the HAL manages
+        // phy clock/frame interval; overriding them breaks LS-behind-FS-hub.
         usb_dwc_ll_hcfg_set_fsls_supp_only(hal->dev);
-        usb_dwc_ll_hcfg_set_fsls_phy_clock(hal->dev);
-        usb_dwc_ll_hfir_set_frame_interval(hal->dev);
     }
 }
 #endif
@@ -809,10 +809,12 @@ static void rg_usb_msc_event_cb(const msc_host_event_t *event, void *arg)
 
 static void rg_usb_host_task(void *arg)
 {
-    // FS/LS-only is forced in __wrap_usb_dwc_hal_init() above, not via
-    // usb_host_config_t.fsls_only, so the fix does not depend on a patched USB component.
     usb_host_config_t host_config = {
         .intr_flags = ESP_INTR_FLAG_LEVEL1,
+        // NOTE: fsls_only=true would avoid TT rejection for FS/LS devices behind hubs,
+        // but esp-usb 1.6.1 rejects it on IDF 5.5.4/6.1.1 (no USB_DWC_HAL_INIT_HAS_CONFIG
+        // for ESP32-P4 HS PHY). Leaving false keeps USB working; hub+LS/FS remains limited.
+        .fsls_only = false,
     };
     esp_err_t err = usb_host_install(&host_config);
     if (err != ESP_OK)

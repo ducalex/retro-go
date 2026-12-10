@@ -7,12 +7,12 @@
 # Building Retro-Go
 
 ## Prerequisites
-You will need a working installation of [esp-idf](https://docs.espressif.com/projects/esp-idf/en/release-v5.3/esp32/get-started/index.html#get-started-get-prerequisites). Versions 5.1 to 5.5 are supported.
+You will need a working installation of [esp-idf](https://docs.espressif.com/projects/esp-idf/en/release-v5.3/esp32/get-started/index.html#get-started-get-prerequisites). Versions 5.1 to 5.5 are supported. ESP-IDF 6.1.1 has also been tested for Martendo32 (ESP32-P4) with the included IDF 6 compatibility fixes.
 
 _Note: As of retro-go 1.47, I use 5.1. I used 4.4 for 1.44 to 1.46, 4.3 for 1.35 to 1.43, and 4.1 was used for 1.20 to 1.34._
 
 
-### For Martendo32: use esp-idf v5.5.4 !!!
+### For Martendo32: use esp-idf v5.5.4 (recommended) or v6.1.1
 
 ### HDMI IPS Version - favourite emulators:
 python rg_tool.py --target martendo32-ips-hdmi release launcher retro-core mp3-player snes9x retro-core amiga-go quake2-go mk64-go gwenesis opentyrian prboom-go duke3d-go gbsp --no-networking

@@ -1,6 +1,10 @@
 ## IDF Component Manager Manifest File
 ## Declares dependencies fetched by the component manager during the build.
 dependencies:
+  espressif/cjson:
+    version: "^1.7.0"
+    rules:
+      - if: "idf_version >=6.0"
   espressif/usb:
     version: ">=1.6.0"
     rules:

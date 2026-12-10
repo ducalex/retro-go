@@ -10,7 +10,15 @@
 #endif
 
 #include <driver/gpio.h>
+#include <esp_idf_version.h>
+#if ESP_IDF_VERSION_MAJOR >= 6
+#include <driver/i2s_std.h>
+#include <driver/i2s_common.h>
+#define RG_I2S_NEW_DRIVER 1
+#else
 #include <driver/i2s.h>
+#define RG_I2S_NEW_DRIVER 0
+#endif
 
 #ifdef RG_GPIO_SND_AMP_ENABLE_INVERT
 #define MUTE_ENABLE 1
@@ -34,6 +42,9 @@ static struct {
     int device;
     int volume;
     bool muted;
+#if RG_I2S_NEW_DRIVER
+    i2s_chan_handle_t tx_chan;
+#endif
 } state;
 
 static bool driver_init(int device, int sample_rate)
@@ -65,6 +76,31 @@ static bool driver_init(int device, int sample_rate)
     else if (state.device == 1)
     {
     #if RG_AUDIO_USE_EXT_DAC
+    #if RG_I2S_NEW_DRIVER
+        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+        chan_cfg.dma_desc_num = DMA_BUFFER_COUNT;
+        chan_cfg.dma_frame_num = DMA_BUFFER_LEN;
+        esp_err_t ret = i2s_new_channel(&chan_cfg, &state.tx_chan, NULL);
+        if (ret == ESP_OK) {
+            i2s_std_config_t std_cfg = {
+                .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
+                .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+                .gpio_cfg = {
+                    .mclk = I2S_GPIO_UNUSED,
+                    .bclk = RG_GPIO_SND_I2S_BCK,
+                    .ws = RG_GPIO_SND_I2S_WS,
+                    .dout = RG_GPIO_SND_I2S_DATA,
+                    .din = I2S_GPIO_UNUSED,
+                    .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+                },
+            };
+            ret = i2s_channel_init_std_mode(state.tx_chan, &std_cfg);
+        }
+        if (ret == ESP_OK)
+            ret = i2s_channel_enable(state.tx_chan);
+        if (ret != ESP_OK)
+            state.last_error = esp_err_to_name(ret);
+    #else
         esp_err_t ret = i2s_driver_install(I2S_NUM_0, &(i2s_config_t){
             .mode = I2S_MODE_MASTER | I2S_MODE_TX,
             .sample_rate = sample_rate,
@@ -90,6 +126,7 @@ static bool driver_init(int device, int sample_rate)
         }
         if (ret != ESP_OK)
             state.last_error = esp_err_to_name(ret);
+    #endif
     #else
         state.last_error = "This device does not support external DAC mode!";
     #endif
@@ -104,11 +141,26 @@ static bool driver_init(int device, int sample_rate)
 
 static bool driver_set_sample_rates(int sampleRate)
 {
+#if RG_I2S_NEW_DRIVER
+    if (state.device == 1 && state.tx_chan) {
+        i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sampleRate);
+        return i2s_channel_reconfig_std_clock(state.tx_chan, &clk_cfg) == ESP_OK;
+    }
+    return false;
+#else
     return i2s_set_sample_rates(I2S_NUM_0, sampleRate) == ESP_OK;
+#endif
 }
 
 static bool driver_deinit(void)
 {
+#if RG_I2S_NEW_DRIVER
+    if (state.device == 1 && state.tx_chan) {
+        i2s_channel_disable(state.tx_chan);
+        i2s_del_channel(state.tx_chan);
+        state.tx_chan = NULL;
+    }
+#else
     i2s_driver_uninstall(I2S_NUM_0);
     if (state.device == 0)
     {
@@ -116,7 +168,8 @@ static bool driver_deinit(void)
         i2s_set_dac_mode(I2S_DAC_CHANNEL_DISABLE);
     #endif
     }
-    else if (state.device == 1)
+#endif
+    if (state.device == 1)
     {
     #if RG_AUDIO_USE_EXT_DAC
         gpio_reset_pin(RG_GPIO_SND_I2S_BCK);
@@ -189,10 +242,17 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 
         if (i == count - 1 || ++pos == RG_COUNT(buffer))
         {
-            size_t written;
-            if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK || written != pos * 4)
+            size_t written = 0;
+#if RG_I2S_NEW_DRIVER
+            esp_err_t err = (state.device == 1 && state.tx_chan)
+                ? i2s_channel_write(state.tx_chan, (void *)buffer, pos * 4, &written, 1000)
+                : ESP_ERR_INVALID_STATE;
+#else
+            esp_err_t err = i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000);
+#endif
+            if (err != ESP_OK || written != pos * 4)
             {
-                RG_LOGW("I2S Submission error! Written: %d/%d\n", written, pos * 4);
+                RG_LOGW("I2S Submission error! Written: %d/%d\n", (int)written, (int)(pos * 4));
             }
             pos = 0;
         }
@@ -203,7 +263,12 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 
 static bool driver_set_mute(bool mute)
 {
+#if RG_I2S_NEW_DRIVER
+    if (state.device == 1 && state.tx_chan)
+        i2s_channel_preload_data(state.tx_chan, (uint8_t[]){0}, 1, NULL);
+#else
     i2s_zero_dma_buffer(I2S_NUM_0);
+#endif
     #ifdef RG_GPIO_SND_AMP_ENABLE
     gpio_set_level(RG_GPIO_SND_AMP_ENABLE, mute ? MUTE_ENABLE : MUTE_DISABLE);
     #endif

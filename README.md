@@ -82,8 +82,8 @@ On supported devices (e.g. Martendo32), the USB OTG port can be used as a USB ho
 
 - **Input:** USB HID gamepads/joysticks (two can be used via a USB hub), mouse, and keyboard. Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard and maps a USB mouse to the Amiga mouse.
 - **Storage:** USB Mass Storage (FAT32) is mounted at `/usb0` (used by the MP3 Player; the file picker/playlist can browse mounted USB drives when available).
-- **Speed/compatibility:** On ESP32-P4 targets the host port is configured for Full-Speed/Low-Speed USB (12/1.5 Mbps, FS/LS-only mode). Use USB devices that work reliably at Full-Speed. Some devices may fail to enumerate; a simple Full-Speed USB hub/isolator can help with problematic devices.
-- **Mouse speed (Linux):** check with `lsusb -t` (`1.5M` = Low-Speed, `12M` = Full-Speed, `480M` = High-Speed). Low-Speed mice may not enumerate reliably behind some USB hubs on ESP32-P4; plug the mouse directly or use a Full-Speed mouse.
+- **Speed/compatibility (ESP32-P4):** tested with ESP-IDF 5.5.4 / 6.1.1 + `espressif__usb` 1.6.1. Full-Speed (12M) HID devices work directly and behind a USB hub. Low-Speed (1.5M) HID devices work when plugged in directly, but **do not work behind a USB hub** on this stack (`Connected device is LS, transaction translator (TT) is not supported`; ESP32-P4 FS/LS-only host mode for LS-behind-hub is not supported by this IDF/esp-usb combination).
+- **Mouse speed (Linux):** check with `lsusb -t` (`1.5M` = Low-Speed, `12M` = Full-Speed, `480M` = High-Speed). For hub use, prefer a Full-Speed (12M) mouse; plug Low-Speed mice directly.
 
 ## BIOS files
 Some emulators support loading a BIOS. The files should be placed as follows:
