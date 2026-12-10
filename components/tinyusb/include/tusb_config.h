@@ -42,6 +42,8 @@
 #define CFG_TUH_HID 12
 #define CFG_TUH_MSC 1
 #define CFG_TUH_MSC_MAXLUN 4
+// Vendor endpoints (e.g. XInput) have no class driver; app callbacks via tuh_edpt_xfer need this.
+#define CFG_TUH_API_EDPT_XFER 1
 
 // Do not force BOOT protocol at enumeration (TinyUSB default): we parse the
 // report descriptor, so devices must send report-format reports. rg_usb_hid

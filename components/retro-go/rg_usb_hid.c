@@ -40,7 +40,8 @@ typedef hid_host_device_handle_t rg_hid_handle_t;
     RG_KEY_MENU, RG_KEY_OPTION }
 #endif
 
-#define RG_HID_MAX_FIELDS 96
+#define RG_HID_MAX_FIELDS 128
+#define RG_HID_MAX_REPORTS 8
 #define RG_HID_MAX_USAGES 64
 #define RG_HID_REPORT_MAX 128
 #define RG_HID_REPORT_IDS 256
@@ -122,6 +123,9 @@ typedef struct
     bool is_keyboard;
     uint8_t keyboard_keys[RG_USB_HID_KEY_BYTES];
     uint32_t total_bits;
+    uint16_t report_totals_id[RG_HID_MAX_REPORTS];
+    uint32_t report_totals_bits[RG_HID_MAX_REPORTS];
+    int report_totals_count;
     uint32_t report_state[RG_HID_REPORT_IDS];
     int debug_reports;
     bool is_mouse;
@@ -389,6 +393,8 @@ static void rg_hid_add_field(rg_usb_hid_device_t *device, const rg_hid_global_t 
                              uint32_t input_flags, uint32_t report_bits, uint32_t segment_start,
                              uint32_t segment_bits, uint32_t usage)
 {
+    if (input_flags & 0x01)
+        return; // constant/padding: offsets are tracked by the caller, storing them wastes field budget
     if (device->field_count >= RG_HID_MAX_FIELDS)
         return;
     if (global->report_size == 0 || global->report_size > 32)
@@ -421,6 +427,7 @@ static int rg_usb_hid_parse_descriptor(rg_usb_hid_device_t *device, const uint8_
 
     device->field_count = 0;
     device->has_report_ids = false;
+    device->report_totals_count = 0;
 
     size_t pos = 0;
     while (pos < length)
@@ -551,8 +558,16 @@ static int rg_usb_hid_parse_descriptor(rg_usb_hid_device_t *device, const uint8_
 
     device->total_bits = 0;
     for (int i = 0; i < RG_HID_REPORT_IDS; ++i)
+    {
         if (report_bits[i] > device->total_bits)
             device->total_bits = report_bits[i];
+        if (report_bits[i] > 0 && device->report_totals_count < RG_HID_MAX_REPORTS)
+        {
+            device->report_totals_id[device->report_totals_count] = (uint16_t)i;
+            device->report_totals_bits[device->report_totals_count] = report_bits[i];
+            device->report_totals_count++;
+        }
+    }
 
     return device->field_count;
 }
@@ -572,6 +587,37 @@ static void rg_usb_hid_process_report(rg_usb_hid_device_t *device, const uint8_t
             return;
         report_id = data[0];
         base = 8;
+        bool any_field = false;
+        for (int i = 0; i < device->field_count; ++i)
+            if (device->fields[i].report_id == report_id)
+            {
+                any_field = true;
+                break;
+            }
+        if (!any_field)
+        {
+            // Some devices send a report ID not present in the descriptor
+            // (e.g. SN30 Pro in Switch mode sends 0x81). Use a declared
+            // report whose length matches, preferring one that has
+            // non-constant fields (vendor reports may be all padding).
+            for (int i = 0; i < device->report_totals_count; ++i)
+            {
+                if (device->report_totals_bits[i] + 8 != (uint32_t)length * 8)
+                    continue;
+                bool has_fields = false;
+                for (int j = 0; j < device->field_count; ++j)
+                    if (device->fields[j].report_id == device->report_totals_id[i])
+                    {
+                        has_fields = true;
+                        break;
+                    }
+                if (has_fields)
+                {
+                    report_id = device->report_totals_id[i];
+                    break;
+                }
+            }
+        }
     }
 
     uint32_t report_bits = (uint32_t)length * 8;
@@ -1159,9 +1205,252 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *report_desc,
         RG_LOGW("rg_usb_hid: receive_report queue failed (slot %d)", slot);
 }
 
+
+/* --- XInput driver (SN30 Pro wired, VID 045e PID 028e, interface 0) ---
+ * The wired SN30 Pro auto-detects the host: it briefly presents as a
+ * Switch Pro HID, then re-enumerates as an XInput (Xbox 360) vendor
+ * device. Input reports (20 bytes) on interface 0 interrupt IN:
+ *   [0]=0x00 [1]=0x14, buttons LE16 @2, LT @4, RT @5,
+ *   LX/LY/RX/RY s16LE @6/8/10/12. Sent after an init OUT packet. */
+#define RG_XINPUT_VID 0x045E
+#define RG_XINPUT_PID 0x028E
+
+static uint8_t s_xin_daddr;
+static uint8_t s_xin_ep_in;
+static uint8_t s_xin_ep_out;
+static int s_xin_slot = -1;
+static uint8_t s_xin_buf[64];
+static uint8_t s_xout_packet[20] = {0x05, 0xff, 0x00, 0xff};
+static bool s_xin_active;
+
+static void rg_xinput_release(void)
+{
+    if (s_xin_slot >= 0)
+    {
+        rg_usb_hid_release_device(&s_devices[s_xin_slot]);
+        s_xin_slot = -1;
+    }
+    s_xin_active = false;
+}
+
+static void rg_xinput_process(const uint8_t *data, uint32_t length)
+{
+    if (s_xin_slot < 0 || length < 14)
+        return;
+
+    uint16_t buttons = (uint16_t)data[2] | ((uint16_t)data[3] << 8);
+    uint32_t state = 0;
+    if (buttons & 0x0001) state |= RG_KEY_UP;
+    if (buttons & 0x0002) state |= RG_KEY_DOWN;
+    if (buttons & 0x0004) state |= RG_KEY_LEFT;
+    if (buttons & 0x0008) state |= RG_KEY_RIGHT;
+    if (buttons & 0x0010) state |= RG_KEY_START;
+    if (buttons & 0x0020) state |= RG_KEY_SELECT;
+    if (buttons & 0x0100) state |= RG_KEY_L;
+    if (buttons & 0x0200) state |= RG_KEY_R;
+    if (buttons & 0x0400) state |= RG_KEY_MENU;
+    if (buttons & 0x1000) state |= RG_KEY_A;
+    if (buttons & 0x2000) state |= RG_KEY_B;
+    if (buttons & 0x4000) state |= RG_KEY_X;
+    if (buttons & 0x8000) state |= RG_KEY_Y;
+    if (data[4] > 128) state |= RG_KEY_L; // LT trigger
+    if (data[5] > 128) state |= RG_KEY_R; // RT trigger
+
+    int32_t lx = (int16_t)((uint16_t)data[6] | ((uint16_t)data[7] << 8));
+    int32_t ly = (int16_t)((uint16_t)data[8] | ((uint16_t)data[9] << 8));
+    int32_t px = rg_hid_axis_percent(lx, -32768, 32767);
+    int32_t py = rg_hid_axis_percent(ly, -32768, 32767);
+    if (px > RG_USB_GAMEPAD_DEADZONE_PERCENT) state |= RG_KEY_RIGHT;
+    else if (px < -RG_USB_GAMEPAD_DEADZONE_PERCENT) state |= RG_KEY_LEFT;
+    // XInput LY is signed with up = positive (unlike HID unsigned Y).
+    if (py > RG_USB_GAMEPAD_DEADZONE_PERCENT) state |= RG_KEY_UP;
+    else if (py < -RG_USB_GAMEPAD_DEADZONE_PERCENT) state |= RG_KEY_DOWN;
+
+    s_device_states[s_xin_slot] = state;
+}
+
+static void rg_xinput_in_cb(tuh_xfer_t *xfer);
+
+static bool rg_xinput_arm_in(void)
+{
+    tuh_xfer_t xfer = {
+        .daddr = s_xin_daddr,
+        .ep_addr = s_xin_ep_in,
+        .buffer = s_xin_buf,
+        .complete_cb = rg_xinput_in_cb,
+    };
+    xfer.buflen = sizeof(s_xin_buf);
+    return tuh_edpt_xfer(&xfer);
+}
+
+static void rg_xinput_in_cb(tuh_xfer_t *xfer)
+{
+    if (!s_xin_active)
+        return;
+    if (xfer->result != XFER_RESULT_SUCCESS)
+    {
+        RG_LOGW("rg_usb_hid: xinput IN failed result=%d", (int)xfer->result);
+        rg_xinput_release();
+        return;
+    }
+    rg_xinput_process(s_xin_buf, xfer->actual_len);
+    if (!rg_xinput_arm_in())
+    {
+        RG_LOGW("rg_usb_hid: xinput re-arm failed");
+        rg_xinput_release();
+    }
+}
+
+static void rg_xinput_out_cb(tuh_xfer_t *xfer)
+{
+    RG_LOGI("rg_usb_hid: xinput OUT init done result=%d len=%u", (int)xfer->result, (unsigned)xfer->actual_len);
+}
+
+static void rg_xinput_start(uint8_t daddr, const tusb_desc_endpoint_t *ep_in, const tusb_desc_endpoint_t *ep_out)
+{
+    if (s_xin_active)
+        return;
+
+    int slot = rg_usb_hid_find_free_device();
+    if (slot < 0)
+    {
+        RG_LOGW("rg_usb_hid: xinput no free device slot");
+        return;
+    }
+    rg_usb_hid_device_t *device = &s_devices[slot];
+    memset(device, 0, sizeof(*device));
+    device->handle = ((rg_hid_handle_t)daddr << 8) | 0xFF;
+    device->tiny_daddr = daddr;
+    device->opened = true;
+
+    s_xin_ep_out = 0;
+    if (ep_out && tuh_edpt_open(daddr, ep_out))
+    {
+        s_xin_ep_out = ep_out->bEndpointAddress;
+        RG_LOGI("rg_usb_hid: xinput opened OUT ep=%02x", ep_out->bEndpointAddress);
+    }
+    if (!tuh_edpt_open(daddr, ep_in))
+    {
+        RG_LOGW("rg_usb_hid: xinput open IN ep=%02x failed", ep_in->bEndpointAddress);
+        rg_usb_hid_release_device(device);
+        return;
+    }
+
+    s_xin_daddr = daddr;
+    s_xin_ep_in = ep_in->bEndpointAddress;
+    s_xin_slot = slot;
+    s_xin_active = true;
+
+    rg_usb_hid_register_gamepad(slot);
+    device->started = true;
+    RG_LOGI("rg_usb_hid: xinput gamepad %d connected (addr=%u ep=%02x)", slot, daddr, s_xin_ep_in);
+
+    if (!rg_xinput_arm_in())
+    {
+        RG_LOGW("rg_usb_hid: xinput arm IN failed");
+        rg_xinput_release();
+        return;
+    }
+    if (s_xin_ep_out)
+    {
+        // XInput pads may not send input until this power/init packet (xpad sends it too).
+        tuh_xfer_t out_xfer = {
+            .daddr = daddr,
+            .ep_addr = s_xin_ep_out,
+            .buffer = s_xout_packet,
+            .complete_cb = rg_xinput_out_cb,
+        };
+        out_xfer.buflen = sizeof(s_xout_packet);
+        if (!tuh_edpt_xfer(&out_xfer))
+            RG_LOGW("rg_usb_hid: xinput OUT init queue failed");
+    }
+}
+
+static uint8_t s_cfg_desc_buf[512];
+
+static void rg_cfg_desc_cb(tuh_xfer_t *xfer)
+{
+    uint8_t dev_addr = xfer->daddr;
+    if (xfer->result != XFER_RESULT_SUCCESS)
+    {
+        RG_LOGW("rg_usb_hid: cfgdesc addr=%u failed result=%d", dev_addr, (int)xfer->result);
+        return;
+    }
+    uint16_t total = xfer->actual_len;
+    if (total >= 4)
+        total = (uint16_t)(s_cfg_desc_buf[2] | (s_cfg_desc_buf[3] << 8));
+    if (total > xfer->actual_len)
+        total = xfer->actual_len;
+    RG_LOGI("rg_usb_hid: cfgdesc addr=%u len=%u", dev_addr, (unsigned)total);
+    uint16_t off = 0;
+    uint8_t cur_itf = 0xFF;
+    tusb_desc_endpoint_t ep_in = {0}, ep_out = {0};
+    bool have_in = false, have_out = false;
+    while (off + 2 <= total)
+    {
+        uint8_t len = s_cfg_desc_buf[off];
+        uint8_t type = s_cfg_desc_buf[off + 1];
+        if (len < 2 || off + len > total)
+            break;
+        if (type == 4 && len >= 9) // interface
+        {
+            cur_itf = s_cfg_desc_buf[off + 2];
+            RG_LOGI("rg_usb_hid: cfgdesc itf num=%u alt=%u eps=%u class=%02x sub=%02x proto=%02x",
+                    s_cfg_desc_buf[off + 2], s_cfg_desc_buf[off + 3], s_cfg_desc_buf[off + 4],
+                    s_cfg_desc_buf[off + 5], s_cfg_desc_buf[off + 6], s_cfg_desc_buf[off + 7]);
+        }
+        else if (type == 5 && len >= 7) // endpoint
+        {
+            if (cur_itf == 0 && (s_cfg_desc_buf[off + 2] & 0x80) && !have_in)
+            {
+                memcpy(&ep_in, s_cfg_desc_buf + off, sizeof(ep_in));
+                have_in = true;
+            }
+            else if (cur_itf == 0 && !(s_cfg_desc_buf[off + 2] & 0x80) && !have_out)
+            {
+                memcpy(&ep_out, s_cfg_desc_buf + off, sizeof(ep_out));
+                have_out = true;
+            }
+            RG_LOGI("rg_usb_hid: cfgdesc ep addr=%02x attr=%02x mps=%u int=%u",
+                    s_cfg_desc_buf[off + 2], s_cfg_desc_buf[off + 3],
+                    (unsigned)(s_cfg_desc_buf[off + 4] | (s_cfg_desc_buf[off + 5] << 8)),
+                    s_cfg_desc_buf[off + 6]);
+        }
+        else if (type == 0x21 && len >= 9) // HID
+        {
+            RG_LOGI("rg_usb_hid: cfgdesc hidclass len=%u reportlen=%u", len,
+                    (unsigned)(s_cfg_desc_buf[off + 7] | (s_cfg_desc_buf[off + 8] << 8)));
+        }
+        off += len;
+    }
+
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    if (have_in && vid == RG_XINPUT_VID && pid == RG_XINPUT_PID)
+        rg_xinput_start(dev_addr, &ep_in, have_out ? &ep_out : NULL);
+}
+
+void tuh_mount_cb(uint8_t dev_addr)
+{
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    RG_LOGI("rg_usb_hid: USB device mounted addr=%u speed=%u vid=%04x pid=%04x",
+            dev_addr, (unsigned)tuh_speed_get(dev_addr), vid, pid);
+    if (!tuh_descriptor_get_configuration(dev_addr, 0, s_cfg_desc_buf, sizeof(s_cfg_desc_buf), rg_cfg_desc_cb, 0))
+        RG_LOGW("rg_usb_hid: cfgdesc queue failed addr=%u", dev_addr);
+}
+
+void tuh_umount_cb(uint8_t dev_addr)
+{
+    RG_LOGI("rg_usb_hid: USB device unmounted addr=%u", dev_addr);
+    if (s_xin_active && s_xin_daddr == dev_addr)
+        rg_xinput_release();
+}
+
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx)
 {
     int slot = rg_usb_hid_find_tiny(dev_addr, idx);
+    RG_LOGI("rg_usb_hid: HID unmounted addr=%u idx=%u slot=%d", dev_addr, idx, slot);
     if (slot >= 0)
         rg_usb_hid_release_device(&s_devices[slot]);
 }
@@ -1184,6 +1473,7 @@ void tuh_hid_report_failed_cb(uint8_t dev_addr, uint8_t idx, xfer_result_t resul
     if (slot < 0)
         return;
 
+    RG_LOGW("rg_usb_hid: report failed addr=%u idx=%u slot=%d result=%d", dev_addr, idx, slot, (int)result);
     rg_usb_hid_reset_report_state(&s_devices[slot]);
     if (result != XFER_RESULT_STALLED && result != XFER_RESULT_ABORTED)
         tuh_hid_receive_report(dev_addr, idx);

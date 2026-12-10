@@ -80,9 +80,9 @@ _Note: CRC32-based, which is what is used in the pre-made pack, is much slower t
 ## USB Host port
 On supported devices (e.g. Martendo32), the USB OTG port can be used as a USB host.
 
-- **Input:** USB HID gamepads/joysticks (two can be used via a USB hub), mouse, and keyboard. Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard and maps a USB mouse to the Amiga mouse.
+- **Input:** USB HID gamepads/joysticks (two can be used via a USB hub), mouse, and keyboard. Keyboards can also be used as gamepads in the launcher; amiga-go maps them to a real Amiga keyboard and maps a USB mouse to the Amiga mouse. XInput-mode controllers (VID `045e` PID `028e`, e.g. the wired 8BitDo SN30 Pro in its auto-detected Windows/XInput mode) are supported over their vendor interrupt endpoints: buttons, triggers (as L/R), and the left stick (as d-pad) map to the usual gamepad state; the right stick is ignored, like the HID parser ignores secondary axes.
 - **Storage:** USB Mass Storage (FAT32) is mounted at `/usb0` (used by the MP3 Player; the file picker/playlist can browse mounted USB drives when available).
-- **Speed/compatibility (ESP32-P4):** tested with ESP-IDF 5.5.4. On ESP32-P4 the USB host now uses the bundled TinyUSB stack (`components/tinyusb`, from `tinyusb-master.zip`) instead of `espressif__usb`, because esp-usb has no transaction translator (TT) support (`Connected device is LS, transaction translator (TT) is not supported`). TinyUSB implements split transactions, so both Low-Speed (1.5M) and Full-Speed (12M) HID devices — gamepads, mice and keyboards — work directly **and behind a USB hub**. USB Mass Storage is likewise mounted via TinyUSB MSC at `/usb0` (LUN 0).
+- **Speed/compatibility (ESP32-P4):** tested with ESP-IDF 5.5.4. On ESP32-P4 the USB host now uses the bundled TinyUSB stack (`components/tinyusb`, from [hathach/tinyusb](https://github.com/hathach/tinyusb)) instead of `espressif__usb`, because esp-usb has no transaction translator (TT) support (`Connected device is LS, transaction translator (TT) is not supported`). TinyUSB implements split transactions, so both Low-Speed (1.5M) and Full-Speed (12M) HID devices — gamepads, mice and keyboards — work directly **and behind a USB hub**. USB Mass Storage is likewise mounted via TinyUSB MSC at `/usb0` (LUN 0). Note the wired SN30 Pro auto-detects the host: it briefly presents as a Switch Pro HID (`057e:2009`) at enumeration, then re-enumerates as XInput (`045e:028e`) on generic hosts — both identities are handled (HID parsing includes a report-ID-by-length fallback for its `0x81` reports).
 
 
 ## BIOS files
@@ -195,6 +195,7 @@ If you wish to build or modify Retro-Go, you can find help in the following docu
 - The MP3 Player was developed for Retro-Go and includes USB Host Mass Storage support for FAT32 USB sticks.
 - The Amiga-Go port was developed for Retro-Go and is based on the esp32ami and esp32emu cores.
 - The USB Host Mass Storage / Hub / Gamepad design was contributed by [hagbardZ](https://github.com/hagbardZ).
+- USB host support on ESP32-P4 (including hub transaction-translator/split-transaction handling in the DWC2 driver) uses [TinyUSB](https://github.com/hathach/tinyusb) — huge thanks / kudos to its developer Ha Thach!
 - PNG support is provided by [lodepng](https://github.com/lvandeve/lodepng/).
 - PCE cover art is from [Christian_Haitian](https://github.com/christianhaitian).
 - Some icons from [Rokey](https://iconarchive.com/show/seed-icons-by-rokey.html).
@@ -206,3 +207,4 @@ If you wish to build or modify Retro-Go, you can find help in the following docu
 Everything in this project is licensed under the [GPLv2 license](COPYING) with the exception of the following components:
 - fmsx/components/fmsx (MSX Emulator, custom non-commercial license)
 - handy-go/components/handy (Lynx emulator, zlib)
+- components/tinyusb (TinyUSB, MIT license)
