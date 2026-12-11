@@ -51,6 +51,9 @@
  ****************************************************************************/
 #define RG_AUDIO_USE_INT_DAC        0   // 0 = Disable, 1 = GPIO25, 2 = GPIO26, 3 = Both
 #define RG_AUDIO_USE_EXT_DAC        1   // 0 = Disable, 1 = Enable
+#define RG_BLUETOOTH_WROOM          1   // WROOM-32 I2S->BT bridge (Launcher -> Options -> Bluetooth)
+#define RG_GPIO_BTLINK_TX           GPIO_NUM_8  // P4 IO8 -> WROOM GPIO18 (RX)
+#define RG_GPIO_BTLINK_RX           GPIO_NUM_9  // P4 IO9 <- WROOM GPIO23 (TX)
 #define RG_AUDIO_MONO_OUT        1   // 0 = Stereo output, 1 = Mix stereo to mono
 #define RG_GPIO_SND_I2S_BCK         GPIO_NUM_49
 #define RG_GPIO_SND_I2S_WS          GPIO_NUM_48

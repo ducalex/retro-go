@@ -528,6 +528,81 @@ static const char *translations[][RG_LANG_MAX] =
         [RG_LANG_DE] = "Audioausgang",
     },
     {
+        [RG_LANG_EN] = "Bluetooth",
+        [RG_LANG_FR] = "Bluetooth",
+        [RG_LANG_DE] = "Bluetooth",
+    },
+    {
+        [RG_LANG_EN] = "Search devices",
+        [RG_LANG_FR] = "Rechercher",
+        [RG_LANG_DE] = "Geräte suchen",
+    },
+    {
+        [RG_LANG_EN] = "Disconnect",
+        [RG_LANG_FR] = "Déconnecter",
+        [RG_LANG_DE] = "Trennen",
+    },
+    {
+        [RG_LANG_EN] = "Reconnect last",
+        [RG_LANG_FR] = "Reconnecter le dernier",
+        [RG_LANG_DE] = "Letztes verbinden",
+    },
+    {
+        [RG_LANG_EN] = "Not connected",
+        [RG_LANG_FR] = "Non connecté",
+        [RG_LANG_DE] = "Nicht verbunden",
+    },
+    {
+        [RG_LANG_EN] = "Disconnecting...",
+        [RG_LANG_FR] = "Déconnexion...",
+        [RG_LANG_DE] = "Trennen...",
+    },
+    {
+        [RG_LANG_EN] = "No link",
+        [RG_LANG_FR] = "Pas de liaison",
+        [RG_LANG_DE] = "Keine Verbindung",
+    },
+    {
+        [RG_LANG_EN] = "Scanning...",
+        [RG_LANG_FR] = "Recherche...",
+        [RG_LANG_DE] = "Suche...",
+    },
+    {
+        [RG_LANG_EN] = "(no devices found)",
+        [RG_LANG_FR] = "(aucun appareil)",
+        [RG_LANG_DE] = "(keine Geräte)",
+    },
+    {
+        [RG_LANG_EN] = "Connected",
+        [RG_LANG_FR] = "Connecté",
+        [RG_LANG_DE] = "Verbunden",
+    },
+    {
+        [RG_LANG_EN] = "Connected: %s",
+        [RG_LANG_FR] = "Connecté : %s",
+        [RG_LANG_DE] = "Verbunden: %s",
+    },
+    {
+        [RG_LANG_EN] = "Connection failed",
+        [RG_LANG_FR] = "Échec de connexion",
+        [RG_LANG_DE] = "Verbindung fehlgeschlagen",
+    },
+    {
+        [RG_LANG_EN] = "Connection timed out",
+        [RG_LANG_FR] = "Délai de connexion dépassé",
+        [RG_LANG_DE] = "Verbindungs-Timeout",
+    },
+    {
+        [RG_LANG_EN] = "No last device",
+        [RG_LANG_FR] = "Aucun dernier appareil",
+        [RG_LANG_DE] = "Kein letztes Gerät",
+    },
+    {
+        [RG_LANG_EN] = "Error",
+        [RG_LANG_FR] = "Erreur",
+        [RG_LANG_DE] = "Fehler",
+    },
+    {
         [RG_LANG_EN] = "Font type",
         [RG_LANG_FR] = "Police",
         [RG_LANG_DE] = "Schriftart",

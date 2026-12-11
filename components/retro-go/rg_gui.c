@@ -1,5 +1,8 @@
 #include "rg_system.h"
 #include "rg_gui.h"
+#ifdef RG_BLUETOOTH_WROOM
+#include "rg_btlink.h"
+#endif
 
 #include <cJSON.h>
 #include <math.h>
@@ -1579,6 +1582,277 @@ static rg_gui_event_t audio_update_cb(rg_gui_option_t *option, rg_gui_event_t ev
     return RG_DIALOG_VOID;
 }
 
+#ifdef RG_BLUETOOTH_WROOM
+/* Drain pending WROOM events. Transient failures (connect failed/timeout,
+ * ERR replies) are reported through `notice` (may be NULL); the persistent
+ * connection state itself lives in the driver status snapshot. */
+static bool bluetooth_pump_events(char *notice, size_t notice_len)
+{
+    bool any = false;
+    btlink_event_t ev;
+    while (btlink_poll(&ev)) {
+        any = true;
+        switch (ev.type) {
+        case BTLINK_EVT_READY:
+        case BTLINK_EVT_PONG:
+            btlink_status(); // refresh connection state
+            if (notice) notice[0] = '\0';
+            break;
+        case BTLINK_EVT_DEV:
+        case BTLINK_EVT_CONNECTED:
+        case BTLINK_EVT_SCAN_END:
+            if (notice) notice[0] = '\0';
+            break;
+        case BTLINK_EVT_CONNECT_FAILED:
+            if (notice) snprintf(notice, notice_len, "%s", _("Connection failed"));
+            break;
+        case BTLINK_EVT_CONNECT_TIMEOUT:
+            if (notice) snprintf(notice, notice_len, "%s", _("Connection timed out"));
+            break;
+        case BTLINK_EVT_ERR:
+            if (notice) {
+                if (strstr(ev.raw, "no_last_device"))
+                    snprintf(notice, notice_len, "%s", _("No last device"));
+                else
+                    snprintf(notice, notice_len, "%s", _("Error"));
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return any;
+}
+
+/* Bluetooth options screen: live scan list from the WROOM-32 bridge.
+ * Custom loop (instead of rg_gui_dialog) because the dialog only refreshes
+ * on key presses, while scan results arrive asynchronously. */
+static void bluetooth_menu(void)
+{
+    btlink_init();
+
+    char notice[64] = "";
+    btlink_device_t devices[BTLINK_MAX_DEVS];
+    char dev_labels[BTLINK_MAX_DEVS][72];
+    char dev_values[BTLINK_MAX_DEVS][24];
+    char status_label[128];
+    rg_gui_option_t options[BTLINK_MAX_DEVS + 8];
+    char prev_sig[512] = "";
+    int64_t last_ping = rg_system_timer();
+    int sel = 1;
+    uint32_t joystick = 0, joystick_old = 0;
+    uint64_t joystick_last = 0;
+    bool redraw = true;
+
+    btlink_ping();
+    btlink_status();
+    btlink_list();
+
+    rg_gui_draw_status_bars();
+    rg_input_wait_for_key(RG_KEY_ALL, false, 1000);
+    rg_task_delay(80);
+
+    while (true)
+    {
+        bluetooth_pump_events(notice, sizeof(notice));
+
+        btlink_status_t st;
+        btlink_get_status(&st);
+        if (!st.ready && rg_system_timer() - last_ping > 1000000)
+        {
+            btlink_ping(); // WROOM may still be booting
+            last_ping = rg_system_timer();
+        }
+        bool connected = strcmp(st.bt_state, "CONNECTED") == 0;
+        bool connecting = strcmp(st.bt_state, "CONNECTING") == 0;
+
+        int dev_count = btlink_get_devices(devices, BTLINK_MAX_DEVS);
+
+        if (notice[0])
+            snprintf(status_label, sizeof(status_label), "%s", notice);
+        else if (!st.ready)
+            snprintf(status_label, sizeof(status_label), "%s", _("No link"));
+        else if (st.scanning)
+            snprintf(status_label, sizeof(status_label), "%s", _("Scanning..."));
+        else if (connected)
+            snprintf(status_label, sizeof(status_label), _("Connected: %s"), st.name[0] ? st.name : st.mac);
+        else if (connecting)
+            snprintf(status_label, sizeof(status_label), "%s", _("Connecting..."));
+        else if (strcmp(st.bt_state, "DISCONNECTING") == 0)
+            snprintf(status_label, sizeof(status_label), "%s", _("Disconnecting..."));
+        else
+            snprintf(status_label, sizeof(status_label), "%s", _("Not connected"));
+
+        // Rebuild the option list; redraw only when the visible state changed
+        char sig[512];
+        int sig_len = snprintf(sig, sizeof(sig), "%s|%s|%s|%s|%d|%d|", notice, st.bt_state, st.mac, st.name, (int)st.scanning, dev_count);
+        for (int i = 0; i < dev_count && sig_len < (int)sizeof(sig) - 32; i++)
+            sig_len += snprintf(sig + sig_len, sizeof(sig) - sig_len, "%s:%d:%s|", devices[i].mac, devices[i].rssi, devices[i].name);
+
+        int n = 0;
+        options[n++] = (rg_gui_option_t){0, status_label, NULL, RG_DIALOG_FLAG_MESSAGE, NULL};
+        options[n++] = (rg_gui_option_t){1, st.scanning ? _("Scanning...") : _("Search devices"), NULL,
+                                         st.scanning ? RG_DIALOG_FLAG_DISABLED : RG_DIALOG_FLAG_NORMAL, NULL};
+        options[n++] = (rg_gui_option_t){2, _("Disconnect"), NULL,
+                                         (connected || connecting) ? RG_DIALOG_FLAG_NORMAL : RG_DIALOG_FLAG_DISABLED, NULL};
+        options[n++] = (rg_gui_option_t){3, _("Reconnect last"), NULL,
+                                         (!connected && !connecting && st.ready) ? RG_DIALOG_FLAG_NORMAL : RG_DIALOG_FLAG_DISABLED, NULL};
+        options[n++] = (rg_gui_option_t)RG_DIALOG_SEPARATOR;
+        if (dev_count == 0)
+        {
+            options[n++] = (rg_gui_option_t){0, st.scanning ? _("Scanning...") : _("(no devices found)"), NULL, RG_DIALOG_FLAG_MESSAGE, NULL};
+        }
+        else
+        {
+            for (int i = 0; i < dev_count; i++)
+            {
+                const char *disp = devices[i].name[0] ? devices[i].name : devices[i].mac;
+                bool is_connected = connected && strcmp(devices[i].mac, st.mac) == 0;
+                snprintf(dev_labels[i], sizeof(dev_labels[i]), "%s%.63s", is_connected ? "* " : "", disp);
+                if (is_connected)
+                    snprintf(dev_values[i], sizeof(dev_values[i]), "%s", _("Connected"));
+                else if (devices[i].rssi > -127)
+                    snprintf(dev_values[i], sizeof(dev_values[i]), "%d dBm", devices[i].rssi);
+                else
+                    dev_values[i][0] = '\0';
+                options[n++] = (rg_gui_option_t){1000 + i, dev_labels[i], dev_values[i], RG_DIALOG_FLAG_NORMAL, NULL};
+            }
+        }
+        options[n] = (rg_gui_option_t)RG_DIALOG_END;
+        int options_count = n;
+
+        if (strcmp(sig, prev_sig) != 0)
+        {
+            snprintf(prev_sig, sizeof(prev_sig), "%s", sig);
+            redraw = true;
+        }
+        sel = RG_MIN(RG_MAX(sel, 0), options_count - 1);
+
+        joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
+        joystick = rg_input_read_gamepad();
+
+        if (joystick ^ joystick_old)
+        {
+            if (joystick & RG_KEY_UP)
+            {
+                for (int tries = 0; tries < options_count; tries++)
+                {
+                    if (--sel < 0) sel = options_count - 1;
+                    if (options[sel].flags == RG_DIALOG_FLAG_NORMAL) break;
+                }
+                redraw = true;
+            }
+            else if (joystick & RG_KEY_DOWN)
+            {
+                for (int tries = 0; tries < options_count; tries++)
+                {
+                    if (++sel > options_count - 1) sel = 0;
+                    if (options[sel].flags == RG_DIALOG_FLAG_NORMAL) break;
+                }
+                redraw = true;
+            }
+            else if (joystick & (RG_KEY_B | RG_KEY_OPTION | RG_KEY_MENU))
+            {
+                break;
+            }
+            else if ((joystick & RG_KEY_A) && options[sel].flags == RG_DIALOG_FLAG_NORMAL)
+            {
+                notice[0] = '\0';
+                switch (options[sel].arg)
+                {
+                case 1: // Search devices
+                    btlink_scan(30);
+                    break;
+                case 2: // Disconnect
+                    btlink_disconnect();
+                    break;
+                case 3: // Reconnect last
+                    btlink_reconnect();
+                    break;
+                default: // device row: connect by MAC (robust against list re-ordering)
+                    if (options[sel].arg >= 1000 && options[sel].arg < 1000 + dev_count)
+                        btlink_connect_mac(devices[options[sel].arg - 1000].mac);
+                    break;
+                }
+                redraw = true;
+            }
+
+            joystick_last = rg_system_timer();
+        }
+
+        if (redraw)
+        {
+            rg_display_force_redraw();
+            rg_gui_draw_status_bars();
+            rg_gui_draw_dialog(_("Bluetooth"), options, options_count, sel);
+            redraw = false;
+        }
+
+        rg_task_delay(20);
+        rg_system_tick(0);
+    }
+
+    btlink_status_t st;
+    btlink_get_status(&st);
+    if (st.scanning)
+        btlink_stop(); // leaving mid-scan: abort scan (audio connection untouched)
+
+    rg_input_wait_for_key(joystick, false, 1000);
+    rg_display_force_redraw();
+}
+
+static rg_gui_event_t bluetooth_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    // Bluetooth output selection is a Launcher-only setting
+    if (!rg_system_get_app()->isLauncher)
+    {
+        option->flags = RG_DIALOG_FLAG_HIDDEN;
+        return RG_DIALOG_VOID;
+    }
+    option->flags = RG_DIALOG_FLAG_NORMAL;
+
+    static int64_t last_ping = 0;
+    if (event == RG_DIALOG_INIT)
+        btlink_init();
+
+    bluetooth_pump_events(NULL, 0);
+
+    btlink_status_t st;
+    btlink_get_status(&st);
+    if (event == RG_DIALOG_INIT)
+    {
+        if (st.ready) btlink_status();
+        else { btlink_ping(); last_ping = rg_system_timer(); }
+        btlink_get_status(&st);
+    }
+    else if (!st.ready && last_ping && rg_system_timer() - last_ping > 2000000)
+    {
+        btlink_ping();
+        last_ping = rg_system_timer();
+        btlink_get_status(&st);
+    }
+
+    // option->value lives in the dialog's 32-byte-minimum shadow buffer
+    if (!st.ready)
+        snprintf(option->value, 32, "%s", _("No link"));
+    else if (strcmp(st.bt_state, "CONNECTED") == 0)
+        snprintf(option->value, 32, "%.31s", st.name[0] ? st.name : (st.mac[0] ? st.mac : _("Connected")));
+    else if (strcmp(st.bt_state, "CONNECTING") == 0)
+        snprintf(option->value, 32, "%s", _("Connecting..."));
+    else if (strcmp(st.bt_state, "DISCONNECTING") == 0)
+        snprintf(option->value, 32, "%s", _("Disconnecting..."));
+    else
+        snprintf(option->value, 32, "%s", _("Not connected"));
+
+    if (event == RG_DIALOG_ENTER)
+    {
+        bluetooth_menu();
+        return RG_DIALOG_REDRAW;
+    }
+    return RG_DIALOG_VOID;
+}
+#endif /* RG_BLUETOOTH_WROOM */
+
 static rg_gui_event_t filter_update_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     int max = RG_DISPLAY_FILTER_COUNT - 1;
@@ -2109,6 +2383,9 @@ void rg_gui_options_menu(void)
     rg_gui_option_t options[20] = {
         #if RG_SCREEN_BACKLIGHT
         {0, _("Brightness"),    "-", RG_DIALOG_FLAG_NORMAL, &brightness_update_cb},
+        #endif
+        #ifdef RG_BLUETOOTH_WROOM // WROOM-32 BT bridge; hidden outside the Launcher by bluetooth_update_cb
+        {0, _("Bluetooth"),     "-", RG_DIALOG_FLAG_NORMAL, &bluetooth_update_cb},
         #endif
         {0, _("Volume"),        "-", RG_DIALOG_FLAG_NORMAL, &volume_update_cb},
         {0, _("Audio out"),     "-", RG_DIALOG_FLAG_NORMAL, &audio_update_cb},
