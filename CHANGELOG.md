@@ -1,3 +1,11 @@
+# Retro-Go 1.63 (2026-12-11)
+- New device release: Martendo32-tinyUSB-72 (ESP32-P4 main MCU, ESP32-WROOM companion for Bluetooth audio, RP2350 for SPI-to-HDMI video conversion, target MARTENDO32-IPS-HDMI)
+- Bluetooth: New "Bluetooth" entry in Launcher -> Options (between Brightness and Volume, Martendo32 targets only) to scan for Bluetooth audio devices via the companion WROOM-32 I2S-to-Bluetooth bridge (UART2 link), show the live scan list with signal strength, and select a device as audio output (connect/disconnect/reconnect last device)
+- Built-in apps: launcher, retro-core, prboom-go, snes9x, gwenesis, gbsp, mp3-player, duke3d-go, frodo, amiga-go, opentyrian, mk64-go, quake2-go
+- USB: ESP32-P4 DWC OTG host port with TinyUSB (hub TT/split support, SN30 Pro XInput); fixes for hangs with multiple HID devices and hub enumeration robustness
+- Video: IPS LCD panel driven over SPI (RGB) with HDMI output via RP2350 (SPI video to HDMI conversion)
+
+
 # Retro-Go 1.62 (2026-12-07)
 - New device release: Martendo32 Black Edition (ESP32-P4 main MCU, ESP32-WROOM companion for Bluetooth audio, RP2350 for SPI-to-HDMI video conversion, target MARTENDO32-IPS-HDMI)
 - Built-in apps: launcher, retro-core, mp3-player, snes9x, amiga-go, quake2-go, mk64-go, gwenesis, opentyrian, prboom-go, duke3d-go, gbsp

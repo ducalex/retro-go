@@ -26,6 +26,20 @@ Flash size: 15.688 MB
 - USB HID keyboard support: usable as a gamepad in the launcher, or as a real Amiga keyboard in amiga-go (F12 opens the menu)
 
 
+## Bluetooth audio
+- The ESP32-WROOM-32 companion module acts as an I2S-to-Bluetooth bridge
+  (A2DP source): audio played by the ESP32-P4 over I2S can be sent to a
+  Bluetooth speaker/headphone instead of the local DAC.
+- P4-side command link: UART2 at 115200 8N1 — P4 IO8 (TX) → WROOM GPIO18,
+  P4 IO9 (RX) ← WROOM GPIO23 (`RG_BLUETOOTH_WROOM` in `config.h`; UART0
+  remains the P4 console/download port).
+- Usage: Launcher → Options → **Bluetooth** (between Brightness and Volume) →
+  put the target device in pairing mode → *Search devices* → select it in the
+  list to connect. *Disconnect* / *Reconnect last* are also available there;
+  the last connected device is remembered by the WROOM module and reconnected
+  automatically on boot.
+
+
 ## Input
 - The directional pad (Up/Down/Left/Right) is driven by an Adafruit 2765
   Mini 2-Axis Analog Thumbstick over the ADC (`RG_GAMEPAD_ADC_MAP`), wired
