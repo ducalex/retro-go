@@ -123,6 +123,18 @@ You can find the IP of your device in the *about* menu of retro-go. Then on your
 http://192.168.x.x/ to access the file manager.
 
 
+## Bluetooth audio (Martendo32)
+
+Martendo32 devices carry an ESP32-WROOM-32 companion module acting as an I2S-to-Bluetooth
+(A2DP) bridge, so audio played by the ESP32-P4 can be sent to a Bluetooth speaker or
+headphone instead of the local DAC. On Martendo32 targets, open **Launcher → Options →
+Bluetooth** (between Brightness and Volume), put the target device in pairing mode,
+choose *Search devices*, and select it in the list. *Disconnect* and *Reconnect last*
+(last device is remembered and reconnected on boot) are available on the same screen.
+The P4-side command link uses UART2 at 115200 baud (P4 IO8 → WROOM GPIO18, P4 IO9 ←
+WROOM GPIO23); see the Martendo32 target documentation in
+`components/retro-go/targets/martendo32/docs/README.md` for details.
+
 ## External DAC (headphones)
 
 Retro-Go supports [the external DAC mod for the ODROID-GO](https://github.com/backofficeshow/odroid-go-audio-hat)
